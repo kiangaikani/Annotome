@@ -1,0 +1,4781 @@
+<!doctype html>
+<!--
+  ============================================================================
+  Annotome  v0.1.0 (beta)
+  A private PDF reader and annotator for scientific papers.
+
+  Author: Kian Gaikani, built with the help of Claude (Anthropic)
+  December 2026
+
+  WHAT IS IN THIS FILE
+  The whole app is one HTML file, in this order:
+    1. <head>    page settings, the font, and the colour palette (dark and light)
+    2. Library   folders, search, upload, and the list of papers
+    3. Reader    the two toolbars, page thumbnails, and the column of pages
+    4. Popups    text-selection menu, colour picker, comment editor, dialogs
+    5. Script    all of the behaviour, split into labelled sections
+
+  THIRD-PARTY CODE (loaded from cdnjs.cloudflare.com)
+    PDF.js 3.11.174  by Mozilla, Apache-2.0 licence. Draws the pages and the
+                     invisible text layer that makes text selectable.
+    pdf-lib 1.17.1   MIT licence. Writes annotations into the exported PDF.
+                     Only loaded when you press Download.
+    Figtree font     Google Fonts, SIL Open Font Licence.
+
+  WHERE DATA IS KEPT
+    When the page runs inside Claude, it asks the host for four services
+    through window.claude.use(): "db" (a small document database), "assets"
+    (uploaded files such as PDFs and signature images), "user" (who is
+    viewing) and "downloads" (saving a file to the computer).
+    Outside Claude those services do not exist, so the app falls back to
+    "local mode": a PDF can be opened and annotated, but nothing is saved.
+  ============================================================================
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Annotome</title>
+    <meta
+      name="claude:search"
+      content="Annotome is a private PDF reader and annotator with a synced cloud library. Upload papers into folders, read them in a dark continuous-scroll viewer, and add highlights, underlines, text boxes, pop-up comments, freehand ink, shapes and signatures. Notes sync between devices and export as an annotated PDF, like Preview or Acrobat Reader."
+    />
+    <!-- Apply the saved light/dark choice before anything is drawn, so the page
+         does not flash dark first when light mode was chosen last time. -->
+    <script>
+      try {
+        if (JSON.parse(localStorage.getItem("annotome:ui")) === "light")
+          document.documentElement.dataset.ui = "light";
+      } catch (e) {}
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;800&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      /* Shared design tokens.
+         Every colour in the app comes from these variables. The dark palette is the
+         default, and the light palette below replaces it when <html data-ui="light">.
+           --bg   page background          --p1/--p2/--p3  panels, from darkest to lightest
+           --ln   hairlines and borders    --ink / --mu    main text and muted text
+           --am   amber accent             --on            colour of an active tool icon
+           --bl   focus and selection blue --rbg           background behind the PDF pages */
+      :root {
+        color-scheme: dark;
+        --bg: #0e1116;
+        --p1: #151920;
+        --p2: #1c212a;
+        --p3: #262c37;
+        --ln: #2c333f;
+        --ink: #e9ecf1;
+        --mu: #9aa3b2;
+        --am: #ffb400;
+        --on: #ffb400;
+        --bl: #3d7bff;
+        --rd: #ff5a52;
+        --rbg: #0a0c10;
+        --nbg: #2a2312;
+        --nln: #5a4614;
+        --nink: #ffe2a3;
+        --tbg: #f2f4f7;
+        --tink: #111;
+        --dropbg: #0e1116d9;
+      }
+      :root[data-ui="light"] {
+        color-scheme: light;
+        --bg: #eef0f3;
+        --p1: #ffffff;
+        --p2: #f2f4f7;
+        --p3: #e3e7ed;
+        --ln: #d5dae2;
+        --ink: #151a21;
+        --mu: #5b6473;
+        --on: #b36b00;
+        --rbg: #c9ced6;
+        --nbg: #fff3d1;
+        --nln: #efd27e;
+        --nink: #5a4300;
+        --tbg: #1c212a;
+        --tink: #fff;
+        --dropbg: #eef0f3e0;
+      }
+      * {
+        box-sizing: border-box;
+        min-width: 0;
+      }
+      html,
+      body {
+        height: 100%;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font:
+          15px/1.5 Figtree,
+          system-ui,
+          -apple-system,
+          "Segoe UI",
+          sans-serif;
+        overflow: hidden;
+        -webkit-user-select: none;
+        user-select: none;
+      }
+      button,
+      input,
+      select,
+      textarea {
+        font: inherit;
+        color: inherit;
+      }
+      button {
+        cursor: pointer;
+      }
+      :focus-visible {
+        outline: 2px solid var(--bl);
+        outline-offset: 2px;
+      }
+      .hide {
+        display: none !important;
+      }
+      /* Icons are drawn as outlines that take the colour of their button. */
+      .ic {
+        width: 20px;
+        height: 20px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.8;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        flex: none;
+      }
+      /* Buttons: .btn is a text button, .btn.pri the amber main action,
+         .ib a square icon button (.on marks the active tool). */
+      .btn {
+        height: 38px;
+        padding: 0 14px;
+        border-radius: 9px;
+        background: var(--p2);
+        border: 1px solid var(--ln);
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        white-space: nowrap;
+        flex: none;
+      }
+      .btn:hover {
+        background: var(--p3);
+      }
+      .btn.pri {
+        background: var(--am);
+        color: #1c1400;
+        border-color: transparent;
+        font-weight: 600;
+      }
+      .btn.pri:hover {
+        background: #ffc53d;
+      }
+      .btn.danger {
+        background: #5a1d1b;
+        border-color: #7a2a27;
+        color: #ffd9d6;
+      }
+      .ib {
+        width: 38px;
+        height: 38px;
+        display: inline-grid;
+        place-items: center;
+        border-radius: 9px;
+        border: 0;
+        background: none;
+        color: var(--mu);
+        flex: none;
+        padding: 0;
+      }
+      .ib:hover {
+        background: var(--p2);
+        color: var(--ink);
+      }
+      .ib.on {
+        background: var(--p3);
+        color: var(--on);
+      }
+      .ib:disabled {
+        opacity: 0.3;
+        cursor: default;
+        background: none;
+      }
+      .mu {
+        color: var(--mu);
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation: none !important;
+          transition: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <!-- Icon sprite. Each <symbol> is drawn once here and reused anywhere with
+         <svg><use href="#i-name"/></svg>. All icons are 24 x 24 outline drawings. -->
+    <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+      <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24">
+        <circle cx="11" cy="11" r="6" />
+        <path d="M20 20l-4.5-4.5" />
+      </symbol>
+      <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 15V4M7 9l5-5 5 5M4 19h16" /></symbol>
+      <symbol id="i-sel" viewBox="0 0 24 24"><path d="M6 3l12 9-5.5 1L10 19z" /></symbol>
+      <symbol id="i-hl" viewBox="0 0 24 24">
+        <path d="M14.5 4l5.5 5.5-8 8H6.5v-5.5z" />
+        <path d="M3 21h10" />
+      </symbol>
+      <symbol id="i-ul" viewBox="0 0 24 24"><path d="M7 4v7a5 5 0 0010 0V4M5 20h14" /></symbol>
+      <symbol id="i-st" viewBox="0 0 24 24">
+        <path
+          d="M4 12h16M16.5 7c-.8-1.6-2.4-2.5-4.5-2.5-2.5 0-4 1.4-4 3.1 0 1.2.7 2 2 2.6M8 17c.9 1.6 2.5 2.5 4.4 2.5 2.6 0 4.1-1.4 4.1-3.2"
+        />
+      </symbol>
+      <symbol id="i-tx" viewBox="0 0 24 24"><path d="M5 7V4h14v3M12 4v16M9 20h6" /></symbol>
+      <symbol id="i-note" viewBox="0 0 24 24"><path d="M4 5h16v11H10l-5 4v-4H4z" /></symbol>
+      <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20l1-5L16 4l4 4L9 19zM14 6l4 4" /></symbol>
+      <symbol id="i-rect" viewBox="0 0 24 24">
+        <rect x="4" y="6" width="16" height="12" rx="1.5" />
+      </symbol>
+      <symbol id="i-ell" viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="8.5" ry="6.5" /></symbol>
+      <symbol id="i-arr" viewBox="0 0 24 24"><path d="M5 19L19 5M10 5h9v9" /></symbol>
+      <symbol id="i-sig" viewBox="0 0 24 24">
+        <path d="M3 16c3 0 4-9 6-9s0 9 2 9 3-4 4-4 1 2.5 3 2.5 2-.8 3-.8M3 20h18" />
+      </symbol>
+      <symbol id="i-undo" viewBox="0 0 24 24">
+        <path d="M9 13L4 8l5-5M4 8h10a6 6 0 010 12h-3" />
+      </symbol>
+      <symbol id="i-redo" viewBox="0 0 24 24">
+        <path d="M15 13l5-5-5-5M20 8H10a6 6 0 000 12h3" />
+      </symbol>
+      <symbol id="i-del" viewBox="0 0 24 24">
+        <path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" />
+      </symbol>
+      <symbol id="i-th" viewBox="0 0 24 24">
+        <rect x="4" y="3.5" width="7" height="8" rx="1" />
+        <rect x="4" y="13" width="7" height="8" rx="1" />
+        <path d="M14 7h6M14 17h6" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z" />
+      </symbol>
+      <symbol id="i-arch" viewBox="0 0 24 24">
+        <rect x="3" y="4" width="18" height="4" rx="1" />
+        <path d="M5 8v11h14V8M10 12h4" />
+      </symbol>
+      <symbol id="i-all" viewBox="0 0 24 24">
+        <path d="M5 4h10l4 4v12H5zM15 4v4h4M8 12h8M8 16h6" />
+      </symbol>
+      <symbol id="i-inbox" viewBox="0 0 24 24">
+        <path d="M4 13l2-8h12l2 8v6H4zM4 13h5l1 2h4l1-2h5" />
+      </symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></symbol>
+      <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></symbol>
+      <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4" /></symbol>
+      <symbol id="i-chu" viewBox="0 0 24 24"><path d="M6 15l6-6 6 6" /></symbol>
+      <symbol id="i-chd" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" /></symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="4" />
+        <path
+          d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"
+        />
+      </symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24">
+        <path d="M20 14.5A8 8 0 019.5 4a8 8 0 1010.5 10.5z" />
+      </symbol>
+      <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14" /></symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24">
+        <rect x="8" y="8" width="12" height="12" rx="2" />
+        <path d="M16 8V5a1 1 0 00-1-1H5a1 1 0 00-1 1v10a1 1 0 001 1h3" />
+      </symbol>
+      <symbol id="i-dl" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M4 20h16" /></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7" /></symbol>
+      <symbol id="i-helix" viewBox="0 0 24 24">
+        <path d="M7 2c0 5 10 5 10 10S7 17 7 22M17 2c0 5-10 5-10 10s10 5 10 10M8.5 6h7M8.5 18h7" />
+      </symbol>
+    </svg>
+
+    <!-- LIBRARY VIEW
+         The first screen: a folder list on the left and the papers in the chosen
+         folder on the right. Rows are built by renderLib() in the script. -->
+    <!-- ========== LIBRARY ========== -->
+    <style>
+      .view {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+      }
+      .top {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        padding: 12px max(3vw, 16px);
+        border-bottom: 1px solid var(--ln);
+        background: var(--p1);
+      }
+      .logo {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 800;
+        font-size: 22px;
+        letter-spacing: -0.01em;
+        margin-right: auto;
+      }
+      .logo .ic {
+        width: 28px;
+        height: 28px;
+        color: var(--am);
+        stroke-width: 2;
+      }
+      .logo span {
+        background: linear-gradient(
+          transparent 52%,
+          rgba(255, 180, 0, 0.55) 52% 92%,
+          transparent 92%
+        );
+        padding: 0 1px;
+      }
+      .srch {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        background: var(--p2);
+        border: 1px solid var(--ln);
+        border-radius: 10px;
+        padding: 0 12px;
+        height: 40px;
+        width: min(360px, 38vw);
+        color: var(--mu);
+      }
+      .srch input {
+        background: none;
+        border: 0;
+        outline: 0;
+        flex: 1;
+        font-size: 16px;
+        color: var(--ink);
+      }
+      .libbody {
+        flex: 1;
+        display: grid;
+        grid-template-columns: 236px minmax(0, 1fr);
+        min-height: 0;
+      }
+      .libbody.solo {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      #rail {
+        border-right: 1px solid var(--ln);
+        padding: 16px 10px;
+        overflow: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .fo {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 0 6px 0 10px;
+        border-radius: 9px;
+        color: var(--mu);
+        border: 0;
+        background: none;
+        text-align: left;
+        width: 100%;
+        min-height: 40px;
+        cursor: pointer;
+      }
+      .fo:hover {
+        background: var(--p2);
+        color: var(--ink);
+      }
+      .fo.on {
+        background: var(--p3);
+        color: var(--ink);
+      }
+      .fo.on .ic {
+        color: var(--on);
+      }
+      .fo span {
+        flex: 1;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .fo em {
+        font-style: normal;
+        font-size: 13px;
+      }
+      .fo .fx {
+        width: 28px;
+        height: 28px;
+        opacity: 0;
+      }
+      .fo:hover .fx,
+      .fo .fx:focus-visible {
+        opacity: 1;
+      }
+      .fo.add {
+        color: var(--mu);
+        margin-top: 6px;
+      }
+      .rhead {
+        font-size: 13px;
+        color: var(--mu);
+        padding: 14px 10px 4px;
+      }
+      #list {
+        overflow: auto;
+        padding: 28px max(3vw, 16px) 80px;
+      }
+      #list h1 {
+        font-size: 34px;
+        line-height: 1.05;
+        margin: 0 0 6px;
+        font-weight: 800;
+        letter-spacing: -0.01em;
+        text-wrap: balance;
+      }
+      .sub {
+        color: var(--mu);
+        margin: 0 0 18px;
+      }
+      .note {
+        background: var(--nbg);
+        border: 1px solid var(--nln);
+        color: var(--nink);
+        border-radius: 10px;
+        padding: 10px 14px;
+        margin: 0 0 18px;
+        max-width: 760px;
+      }
+      .prow {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto auto auto;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 8px 4px 4px;
+        border-radius: 12px;
+        border: 1px solid transparent;
+        max-width: 1100px;
+      }
+      .prow:hover {
+        background: var(--p1);
+        border-color: var(--ln);
+      }
+      .open {
+        display: grid;
+        grid-template-columns: 40px minmax(0, 1fr);
+        column-gap: 14px;
+        text-align: left;
+        background: none;
+        border: 0;
+        padding: 8px;
+        border-radius: 10px;
+        align-items: center;
+      }
+      .doc {
+        grid-row: span 2;
+        width: 40px;
+        height: 52px;
+        border-radius: 3px;
+        background: #f3f4f6;
+        position: relative;
+        box-shadow: 0 2px 6px #0006;
+      }
+      .doc::before {
+        content: "";
+        position: absolute;
+        left: 7px;
+        right: 9px;
+        top: 12px;
+        height: 5px;
+        background: rgba(255, 180, 0, 0.75);
+      }
+      .doc::after {
+        content: "";
+        position: absolute;
+        left: 7px;
+        right: 7px;
+        top: 22px;
+        height: 18px;
+        background: repeating-linear-gradient(#c7ccd6 0 2px, transparent 2px 6px);
+      }
+      .nm {
+        font-weight: 600;
+        font-size: 16px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .meta {
+        font-size: 13px;
+        color: var(--mu);
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      .pbar {
+        width: 70px;
+        height: 4px;
+        border-radius: 2px;
+        background: var(--p3);
+        overflow: hidden;
+        display: inline-block;
+      }
+      .pbar i {
+        display: block;
+        height: 100%;
+        background: var(--am);
+      }
+      .mv {
+        background: var(--p2);
+        border: 1px solid var(--ln);
+        border-radius: 8px;
+        height: 36px;
+        padding: 0 8px;
+        max-width: 160px;
+        font-size: 14px;
+      }
+      .empty {
+        border: 1.5px dashed var(--ln);
+        border-radius: 18px;
+        padding: 40px 24px;
+        display: grid;
+        justify-items: center;
+        text-align: center;
+        gap: 10px;
+        max-width: 760px;
+      }
+      /* Only the illustration, not the icon inside the Upload button */
+      .empty > svg {
+        width: min(300px, 70vw);
+        height: auto;
+      }
+      .empty h2 {
+        margin: 6px 0 0;
+        font-size: 24px;
+        line-height: 1.1;
+      }
+      .empty p {
+        margin: 0;
+        color: var(--mu);
+        max-width: 46ch;
+      }
+      .drop {
+        position: fixed;
+        inset: 10px;
+        border: 3px dashed var(--am);
+        border-radius: 20px;
+        background: var(--dropbg);
+        display: grid;
+        place-items: center;
+        font-size: 24px;
+        font-weight: 700;
+        z-index: 40;
+        pointer-events: none;
+      }
+      @media (max-width: 760px) {
+        .libbody {
+          grid-template-columns: 1fr;
+          grid-template-rows: auto 1fr;
+        }
+        #rail {
+          flex-direction: row;
+          overflow-x: auto;
+          border-right: 0;
+          border-bottom: 1px solid var(--ln);
+          padding: 8px;
+        }
+        .fo {
+          width: auto;
+          white-space: nowrap;
+          flex: none;
+        }
+        .rhead {
+          display: none;
+        }
+        .prow {
+          grid-template-columns: minmax(0, 1fr) auto auto;
+        }
+        .mv {
+          display: none;
+        }
+        .srch {
+          width: auto;
+          flex: 1;
+        }
+        .top .btn span {
+          display: none;
+        }
+        .logo b {
+          display: none;
+        }
+      }
+    </style>
+    <!-- The library markup. #rail and #rows are filled in by the script. -->
+    <div id="lib" class="view">
+      <header class="top">
+        <div class="logo">
+          <svg class="ic"><use href="#i-helix" /></svg><b>Annot<span>ome</span></b>
+        </div>
+        <label class="srch"
+          ><svg class="ic"><use href="#i-search" /></svg
+          ><input id="q" type="search" placeholder="Search your papers" autocomplete="off"
+        /></label>
+        <button class="ib thm" title="Switch to light mode">
+          <svg class="ic"><use href="#i-sun" /></svg>
+        </button>
+        <button class="btn pri" id="upBtn">
+          <svg class="ic"><use href="#i-up" /></svg><span>Upload PDF</span>
+        </button>
+        <input type="file" id="upIn" accept="application/pdf,.pdf" multiple hidden />
+      </header>
+      <div class="libbody">
+        <nav id="rail" aria-label="Folders"></nav>
+        <main id="list">
+          <h1 id="fname">All papers</h1>
+          <p class="sub" id="fsub">Loading your library…</p>
+          <p class="note hide" id="libNote"></p>
+          <div id="rows"></div>
+        </main>
+      </div>
+      <div id="drop" class="drop hide">Drop PDFs to add them</div>
+    </div>
+
+    <!-- READER VIEW
+         Shown when a paper is open. Top bar: back, title, save status, theme, search,
+         thumbnails, zoom, page number, Download and Finish. Second bar: the tools. -->
+    <!-- ========== READER ========== -->
+    <style>
+      #rd {
+        background: var(--rbg);
+      }
+      .bar {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        padding: 5px 10px;
+        background: var(--p1);
+        border-bottom: 1px solid var(--ln);
+      }
+      .ttl {
+        font-weight: 600;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        flex: 1;
+        padding: 0 6px;
+      }
+      .sync {
+        font-size: 13px;
+        color: var(--mu);
+        white-space: nowrap;
+        padding: 0 8px;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+      }
+      .sync .ic {
+        width: 16px;
+        height: 16px;
+        color: #7ee3a1;
+      }
+      .zl {
+        background: none;
+        border: 0;
+        color: var(--mu);
+        font-size: 13px;
+        width: 48px;
+        height: 38px;
+        border-radius: 8px;
+      }
+      .zl:hover {
+        background: var(--p2);
+        color: var(--ink);
+      }
+      .pgn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        color: var(--mu);
+        font-size: 14px;
+        padding: 0 6px;
+        white-space: nowrap;
+      }
+      .pgn input {
+        width: 46px;
+        height: 32px;
+        text-align: center;
+        background: var(--p2);
+        border: 1px solid var(--ln);
+        border-radius: 7px;
+        font-size: 14px;
+      }
+      .b2 {
+        overflow-x: auto;
+        scrollbar-width: none;
+        gap: 2px;
+        justify-content: center;
+      }
+      .b2::-webkit-scrollbar {
+        display: none;
+      }
+      #tools.off {
+        opacity: 0.4;
+        pointer-events: none;
+      }
+      .sep {
+        width: 1px;
+        height: 22px;
+        background: var(--ln);
+        margin: 0 6px;
+        flex: none;
+      }
+      .colb i {
+        width: 20px;
+        height: 20px;
+        border-radius: 50%;
+        box-shadow: 0 0 0 2px #ffffff30;
+        display: block;
+      }
+      .sz {
+        background: var(--p2);
+        border: 1px solid var(--ln);
+        border-radius: 8px;
+        height: 34px;
+        padding: 0 6px;
+        font-size: 14px;
+        flex: none;
+      }
+      .rbody {
+        flex: 1;
+        display: flex;
+        min-height: 0;
+        position: relative;
+      }
+      #thumbs {
+        width: 150px;
+        flex: none;
+        overflow: auto;
+        background: var(--p1);
+        border-right: 1px solid var(--ln);
+        padding: 14px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+      .thr {
+        width: 7px;
+        margin-left: -4px;
+        cursor: col-resize;
+        flex: none;
+        position: relative;
+        z-index: 2;
+        touch-action: none;
+      }
+      .thr:hover,
+      .thr.on {
+        background: var(--am);
+      }
+      .th {
+        background: none;
+        border: 0;
+        padding: 0;
+        color: var(--mu);
+        font-size: 12px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 5px;
+      }
+      .tc {
+        display: block;
+        width: 100%;
+        background: #fff;
+        border-radius: 2px;
+        overflow: hidden;
+        outline: 2px solid transparent;
+        outline-offset: 2px;
+      }
+      .tc canvas {
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+      .th.on {
+        color: var(--ink);
+      }
+      .th.on .tc {
+        outline-color: var(--am);
+      }
+      #scroller {
+        flex: 1;
+        overflow: auto;
+        position: relative;
+      }
+      #pages {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 18px;
+        padding: 26px 24px 90px;
+        width: max-content;
+        min-width: 100%;
+      }
+      .pg {
+        position: relative;
+        background: #fff;
+        box-shadow: 0 3px 18px #000a;
+        isolation: isolate;
+        flex: none;
+      }
+      .pg > canvas {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+      }
+      /* The text layer is PDF.js's invisible copy of the page text, placed exactly
+         over the picture so the browser can select it. The text itself is transparent. */
+      .textLayer {
+        position: absolute;
+        inset: 0;
+        overflow: hidden;
+        line-height: 1;
+        text-align: initial;
+        -webkit-text-size-adjust: none;
+        text-size-adjust: none;
+        forced-color-adjust: none;
+        transform-origin: 0 0;
+        z-index: 2;
+      }
+      .textLayer span,
+      .textLayer br {
+        color: transparent;
+        position: absolute;
+        white-space: pre;
+        cursor: text;
+        transform-origin: 0% 0%;
+        -webkit-user-select: text;
+        user-select: text;
+      }
+      .textLayer span.markedContent {
+        top: 0;
+        height: 0;
+      }
+      .textLayer ::selection {
+        background: rgba(61, 123, 255, 0.33);
+      }
+      .textLayer br::selection {
+        background: transparent;
+      }
+      .textLayer .endOfContent {
+        display: block;
+        position: absolute;
+        inset: 100% 0 0;
+        z-index: -1;
+        cursor: default;
+        -webkit-user-select: none;
+        user-select: none;
+      }
+      .textLayer .endOfContent.active {
+        top: 0;
+      }
+      .textLayer span.hit {
+        background: rgba(255, 180, 0, 0.35);
+        border-radius: 2px;
+      }
+      .textLayer span.hit.cur {
+        background: rgba(255, 110, 0, 0.6);
+      }
+      /* Annotation layers stacked on each page (see buildPages in the script).
+         "multiply" makes highlights darken the page like a real highlighter. */
+      svg.an {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        z-index: 3;
+        pointer-events: none;
+        mix-blend-mode: multiply;
+        overflow: visible;
+      }
+      .ov {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+      }
+      .il {
+        position: absolute;
+        inset: 0;
+        z-index: 5;
+        pointer-events: none;
+        touch-action: none;
+      }
+      /* The input layer only catches clicks while a drawing tool is active. */
+      #rd[data-tool="pen"] .il,
+      #rd[data-tool="rect"] .il,
+      #rd[data-tool="ellipse"] .il,
+      #rd[data-tool="arrow"] .il,
+      #rd[data-tool="note"] .il,
+      #rd[data-tool="sig"] .il {
+        pointer-events: auto;
+        cursor: crosshair;
+      }
+      #rd[data-tool="text"] .il {
+        pointer-events: auto;
+        cursor: text;
+      }
+      .tb {
+        position: absolute;
+        z-index: 4;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        line-height: 1.25;
+        font-family: Helvetica, Arial, sans-serif;
+        padding: calc(var(--scale-factor) * 2px);
+        min-width: calc(var(--scale-factor) * 10px);
+        min-height: 1.5em;
+        pointer-events: none;
+      }
+      .tb[contenteditable] {
+        pointer-events: auto;
+        outline: 1.5px dashed var(--bl);
+        background: rgba(255, 255, 255, 0.75);
+        cursor: text;
+        -webkit-user-select: text;
+        user-select: text;
+        caret-color: var(--bl);
+      }
+      .nt {
+        position: absolute;
+        z-index: 6;
+        width: calc(var(--scale-factor) * 20px);
+        height: calc(var(--scale-factor) * 20px);
+        border: 0;
+        padding: 0;
+        background: none;
+        pointer-events: auto;
+        cursor: pointer;
+        filter: drop-shadow(0 1px 1.5px #0006);
+      }
+      .nt svg {
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+      .cm {
+        position: absolute;
+        z-index: 6;
+        width: calc(var(--scale-factor) * 11px);
+        height: calc(var(--scale-factor) * 11px);
+        transform: translate(-45%, -80%);
+        border: 0;
+        padding: 0;
+        background: none;
+        pointer-events: auto;
+        cursor: pointer;
+        filter: drop-shadow(0 1px 1px #0005);
+      }
+      .cm svg {
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+      #tip {
+        position: fixed;
+        z-index: 55;
+        max-width: min(320px, 80vw);
+        background: var(--p2);
+        color: var(--ink);
+        border: 1px solid var(--ln);
+        border-left: 4px solid var(--am);
+        border-radius: 10px;
+        padding: 8px 12px;
+        font-size: 14px;
+        line-height: 1.45;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        pointer-events: none;
+        box-shadow: 0 10px 30px #0008;
+      }
+      #tip small {
+        display: block;
+        color: var(--mu);
+        font-size: 12px;
+        margin-top: 5px;
+        white-space: normal;
+      }
+      .selbox {
+        position: absolute;
+        z-index: 4;
+        border: 1.5px dashed var(--bl);
+        border-radius: 3px;
+        pointer-events: none;
+      }
+      .hd {
+        position: absolute;
+        z-index: 7;
+        width: 14px;
+        height: 14px;
+        margin: -7px 0 0 -7px;
+        background: var(--bl);
+        border: 2px solid #fff;
+        border-radius: 3px;
+        pointer-events: auto;
+        cursor: nwse-resize;
+        touch-action: none;
+      }
+      .banner {
+        position: absolute;
+        top: 14px;
+        left: 50%;
+        transform: translateX(-50%);
+        background: var(--p2);
+        border: 1px solid var(--ln);
+        border-radius: 999px;
+        padding: 8px 16px;
+        font-size: 14px;
+        z-index: 20;
+        box-shadow: 0 8px 24px #0008;
+        max-width: min(560px, 90%);
+        text-align: center;
+      }
+      .sbar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 10px;
+        background: var(--p2);
+        border-bottom: 1px solid var(--ln);
+      }
+      .sbar input {
+        flex: 0 1 320px;
+        height: 34px;
+        background: var(--p1);
+        border: 1px solid var(--ln);
+        border-radius: 8px;
+        padding: 0 10px;
+        font-size: 16px;
+      }
+      .sbar .cnt {
+        font-size: 13px;
+        color: var(--mu);
+        min-width: 70px;
+      }
+      @media (max-width: 860px) {
+        .pgn,
+        .sync span {
+          display: none;
+        }
+        #thumbs {
+          width: 110px;
+          padding: 10px;
+        }
+      }
+      @media (max-width: 600px) {
+        .zoom,
+        #thBtn {
+          display: none;
+        }
+        .btn.dlb span {
+          display: none;
+        }
+      }
+    </style>
+    <!-- The reader markup. data-tool tells the CSS which tool is active. -->
+    <div id="rd" class="view hide" data-tool="select">
+      <div class="bar">
+        <button class="ib" id="back" title="Back to library">
+          <svg class="ic"><use href="#i-back" /></svg>
+        </button>
+        <div class="ttl" id="ttl"></div>
+        <span class="sync" id="sync"></span>
+        <button class="ib thm" title="Switch to light mode">
+          <svg class="ic"><use href="#i-sun" /></svg>
+        </button>
+        <button class="ib" id="srchBtn" title="Search in this PDF">
+          <svg class="ic"><use href="#i-search" /></svg>
+        </button>
+        <button class="ib" id="thBtn" title="Page thumbnails">
+          <svg class="ic"><use href="#i-th" /></svg>
+        </button>
+        <span class="zoom"
+          ><button class="ib" id="zo" title="Zoom out">
+            <svg class="ic"><use href="#i-minus" /></svg></button
+          ><button class="zl" id="zl" title="Fit to width">100%</button
+          ><button class="ib" id="zi" title="Zoom in">
+            <svg class="ic"><use href="#i-plus" /></svg></button
+        ></span>
+        <label class="pgn"
+          ><input id="pgIn" inputmode="numeric" aria-label="Page" /> /
+          <span id="pgN">1</span></label
+        >
+        <button class="btn dlb" id="dl" title="Download annotated PDF">
+          <svg class="ic"><use href="#i-dl" /></svg><span>Download</span>
+        </button>
+        <button class="btn pri" id="fin">
+          <svg class="ic"><use href="#i-check" /></svg><span>Finish</span>
+        </button>
+      </div>
+      <!-- The tool bar stays greyed out (class "off") until your saved notes have loaded,
+           so nothing can be drawn over notes that have not arrived yet. -->
+      <div class="bar b2 off" id="tools">
+        <button class="ib on" data-t="select" title="Select and move">
+          <svg class="ic"><use href="#i-sel" /></svg>
+        </button>
+        <span class="sep"></span>
+        <button class="ib" data-t="hl" title="Highlight text">
+          <svg class="ic"><use href="#i-hl" /></svg>
+        </button>
+        <button class="ib" data-t="ul" title="Underline text">
+          <svg class="ic"><use href="#i-ul" /></svg>
+        </button>
+        <button class="ib" data-t="st" title="Strike through text">
+          <svg class="ic"><use href="#i-st" /></svg>
+        </button>
+        <button class="ib" data-t="text" title="Add text">
+          <svg class="ic"><use href="#i-tx" /></svg>
+        </button>
+        <button class="ib" data-t="note" title="Add comment">
+          <svg class="ic"><use href="#i-note" /></svg>
+        </button>
+        <button class="ib" data-t="pen" title="Pen">
+          <svg class="ic"><use href="#i-pen" /></svg>
+        </button>
+        <button class="ib" data-t="rect" title="Box">
+          <svg class="ic"><use href="#i-rect" /></svg>
+        </button>
+        <button class="ib" data-t="ellipse" title="Circle">
+          <svg class="ic"><use href="#i-ell" /></svg>
+        </button>
+        <button class="ib" data-t="arrow" title="Arrow">
+          <svg class="ic"><use href="#i-arr" /></svg>
+        </button>
+        <button class="ib" data-t="sig" title="Signature">
+          <svg class="ic"><use href="#i-sig" /></svg>
+        </button>
+        <span class="sep"></span>
+        <button class="ib colb" id="colBtn" title="Colour"><i id="colSw"></i></button>
+        <select class="sz" id="wSel" title="Line width">
+          <option value="1">1 pt</option>
+          <option value="2">2 pt</option>
+          <option value="3">3 pt</option>
+          <option value="5">5 pt</option>
+          <option value="8">8 pt</option>
+        </select>
+        <select class="sz hide" id="fsSel" title="Text size">
+          <option>8</option>
+          <option>9</option>
+          <option>10</option>
+          <option>11</option>
+          <option>12</option>
+          <option>14</option>
+          <option>16</option>
+          <option>18</option>
+          <option>20</option>
+          <option>24</option>
+          <option>28</option>
+          <option>36</option>
+        </select>
+        <span class="sep"></span>
+        <button class="ib" id="undo" title="Undo" disabled>
+          <svg class="ic"><use href="#i-undo" /></svg>
+        </button>
+        <button class="ib" id="redo" title="Redo" disabled>
+          <svg class="ic"><use href="#i-redo" /></svg>
+        </button>
+        <button class="ib" id="delB" title="Delete selected" disabled>
+          <svg class="ic"><use href="#i-del" /></svg>
+        </button>
+      </div>
+      <div class="sbar hide" id="sbar">
+        <svg class="ic mu"><use href="#i-search" /></svg>
+        <input id="sIn" type="search" placeholder="Find in this paper" autocomplete="off" />
+        <span class="cnt" id="sCnt"></span>
+        <button class="ib" id="sPrev" title="Previous match">
+          <svg class="ic"><use href="#i-chu" /></svg>
+        </button>
+        <button class="ib" id="sNext" title="Next match">
+          <svg class="ic"><use href="#i-chd" /></svg>
+        </button>
+        <button class="ib" id="sX" title="Close search">
+          <svg class="ic"><use href="#i-x" /></svg>
+        </button>
+      </div>
+      <div class="rbody">
+        <aside id="thumbs" class="hide" aria-label="Pages"></aside>
+        <div id="thr" class="thr hide" title="Drag to resize, double-click to reset"></div>
+        <div id="scroller"><div id="pages"></div></div>
+        <div id="banner" class="banner hide"></div>
+      </div>
+    </div>
+
+    <!-- POPUPS AND DIALOGS
+         Small windows that float over everything: the menu that appears when text is
+         selected, the colour picker, the comment editor, the hover tooltip, dialogs
+         and the short status message at the bottom (the "toast"). -->
+    <!-- ========== FLOATING ========== -->
+    <style>
+      .pop {
+        position: fixed;
+        z-index: 50;
+        background: var(--p2);
+        border: 1px solid var(--ln);
+        border-radius: 12px;
+        box-shadow: 0 14px 40px #000b;
+        padding: 6px;
+      }
+      #selPop {
+        display: flex;
+        gap: 2px;
+      }
+      #selPop button {
+        background: none;
+        border: 0;
+        border-radius: 8px;
+        height: 36px;
+        padding: 0 10px;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 14px;
+        color: var(--ink);
+      }
+      #selPop button:hover {
+        background: var(--p3);
+      }
+      #selPop .ic {
+        width: 17px;
+        height: 17px;
+      }
+      #colPop {
+        width: 212px;
+        padding: 12px;
+      }
+      .sw {
+        display: grid;
+        grid-template-columns: repeat(5, 1fr);
+        gap: 8px;
+      }
+      .sw button {
+        width: 30px;
+        height: 30px;
+        border-radius: 50%;
+        border: 2px solid #ffffff22;
+        padding: 0;
+      }
+      .sw button.on {
+        box-shadow:
+          0 0 0 2px var(--p2),
+          0 0 0 4px var(--ink);
+      }
+      .plab {
+        font-size: 12px;
+        color: var(--mu);
+        margin: 12px 0 6px;
+      }
+      .cust {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-top: 12px;
+        font-size: 14px;
+      }
+      .cust input {
+        width: 44px;
+        height: 30px;
+        border: 0;
+        background: none;
+        padding: 0;
+      }
+      #notePop {
+        width: min(300px, 90vw);
+        padding: 10px;
+      }
+      .nph {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        margin-bottom: 6px;
+        padding-left: 4px;
+      }
+      .nph b {
+        flex: 1;
+        font-size: 14px;
+      }
+      .nq {
+        font-size: 13px;
+        color: var(--mu);
+        border-left: 3px solid var(--am);
+        padding: 2px 0 2px 9px;
+        margin: 0 2px 8px;
+        display: -webkit-box;
+        -webkit-line-clamp: 3;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+        -webkit-user-select: text;
+        user-select: text;
+      }
+      #noteTa {
+        width: 100%;
+        height: 130px;
+        resize: vertical;
+        background: var(--p1);
+        border: 1px solid var(--ln);
+        border-radius: 8px;
+        padding: 8px 10px;
+        font-size: 15px;
+        line-height: 1.45;
+        -webkit-user-select: text;
+        user-select: text;
+        outline: 0;
+      }
+      #noteTa:focus {
+        border-color: var(--bl);
+      }
+      #dlg {
+        position: fixed;
+        inset: 0;
+        background: #000a;
+        display: grid;
+        place-items: center;
+        z-index: 60;
+        padding: 16px;
+      }
+      .card {
+        width: min(460px, 100%);
+        background: var(--p2);
+        border: 1px solid var(--ln);
+        border-radius: 16px;
+        padding: 22px;
+        box-shadow: 0 20px 60px #000c;
+        max-height: 92vh;
+        overflow: auto;
+      }
+      .card.wide {
+        width: min(620px, 100%);
+      }
+      .card h2 {
+        margin: 0 0 8px;
+        font-size: 21px;
+        line-height: 1.15;
+      }
+      .card p {
+        margin: 0 0 14px;
+        color: var(--mu);
+      }
+      .card .row {
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+        flex-wrap: wrap;
+        margin-top: 16px;
+      }
+      .inp {
+        width: 100%;
+        height: 42px;
+        background: var(--p1);
+        border: 1px solid var(--ln);
+        border-radius: 9px;
+        padding: 0 12px;
+        font-size: 16px;
+        -webkit-user-select: text;
+        user-select: text;
+      }
+      .sgrid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+        gap: 10px;
+        margin-bottom: 16px;
+      }
+      .sg {
+        position: relative;
+      }
+      .sgp {
+        width: 100%;
+        height: 84px;
+        background: #fff;
+        border: 2px solid transparent;
+        border-radius: 10px;
+        padding: 8px;
+        display: grid;
+        place-items: center;
+      }
+      .sgp:hover {
+        border-color: var(--am);
+      }
+      .sgp img {
+        max-width: 100%;
+        max-height: 100%;
+      }
+      .sg .ib {
+        position: absolute;
+        top: 4px;
+        right: 4px;
+        width: 28px;
+        height: 28px;
+        background: #0009;
+        color: #fff;
+      }
+      .sgadd {
+        display: flex;
+        gap: 12px;
+        align-items: center;
+        flex-wrap: wrap;
+        margin-bottom: 14px;
+      }
+      .chk {
+        display: inline-flex;
+        gap: 8px;
+        align-items: center;
+        font-size: 14px;
+        color: var(--mu);
+      }
+      .pad {
+        width: 100%;
+        aspect-ratio: 900/260;
+        background: #fff;
+        border-radius: 10px;
+        touch-action: none;
+        cursor: crosshair;
+        display: block;
+      }
+      #toast {
+        position: fixed;
+        left: 50%;
+        bottom: 24px;
+        transform: translate(-50%, 20px);
+        background: var(--tbg);
+        color: var(--tink);
+        border-radius: 999px;
+        padding: 10px 18px;
+        font-size: 14px;
+        font-weight: 500;
+        opacity: 0;
+        pointer-events: none;
+        transition: 0.2s;
+        z-index: 70;
+        max-width: 90vw;
+        box-shadow: 0 10px 30px #000a;
+      }
+      #toast.on {
+        opacity: 1;
+        transform: translate(-50%, 0);
+      }
+    </style>
+    <div id="selPop" class="pop hide">
+      <button data-act="hl">
+        <svg class="ic"><use href="#i-hl" /></svg>Highlight
+      </button>
+      <button data-act="ul">
+        <svg class="ic"><use href="#i-ul" /></svg>Underline
+      </button>
+      <button data-act="st">
+        <svg class="ic"><use href="#i-st" /></svg>Strike
+      </button>
+      <button data-act="cm">
+        <svg class="ic"><use href="#i-note" /></svg>Comment
+      </button>
+      <button data-act="cp">
+        <svg class="ic"><use href="#i-copy" /></svg>Copy
+      </button>
+    </div>
+    <div id="colPop" class="pop hide">
+      <div class="sw" id="swatches"></div>
+      <div class="plab" id="recLab">Recent</div>
+      <div class="sw" id="recent"></div>
+      <label class="cust">Custom colour <input type="color" id="colIn" value="#ffd400" /></label>
+    </div>
+    <div id="notePop" class="pop hide">
+      <div class="nph">
+        <b>Comment</b
+        ><button class="ib" id="noteDel" title="Delete comment">
+          <svg class="ic"><use href="#i-del" /></svg></button
+        ><button class="ib" id="noteX" title="Close">
+          <svg class="ic"><use href="#i-x" /></svg>
+        </button>
+      </div>
+      <div class="nq hide" id="noteQ"></div>
+      <textarea id="noteTa" placeholder="Write a comment"></textarea>
+    </div>
+    <div id="tip" class="hide"></div>
+    <div id="dlg" class="hide"><div class="card"></div></div>
+    <div id="toast" role="status"></div>
+
+    <!-- PDF.js. The worker file is loaded as a normal script on purpose: the page is
+         not allowed to start a Web Worker from another website, and with the worker
+         code already loaded, PDF.js simply runs it on the main thread instead. -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"></script>
+    <script>
+      {
+        // =============================================================================
+        // ANNOTOME SCRIPT
+        // Everything below sits inside one block { ... } so none of these names leak
+        // into the global scope.
+        // =============================================================================
+        //
+        // ------------------------------------------------------------------------
+        // TINY HELPERS USED EVERYWHERE
+        // ------------------------------------------------------------------------
+        // $ and $$ are shortcuts for querySelector and querySelectorAll.
+        const $ = (s) => document.querySelector(s),
+          $$ = (s) => [...document.querySelectorAll(s)];
+        // Escape text before it goes inside HTML, so a paper title can never become markup.
+        const esc = (s) =>
+          String(s ?? "").replace(
+            /[&<>"']/g,
+            (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
+          );
+        // Accept only "#rrggbb" colours, anything else falls back to a default.
+        const okCol = (c, d = "#ffd400") => (/^#[0-9a-f]{6}$/i.test(c) ? c : d);
+        // Turn anything into a finite number, or a default.
+        const num = (v, d = 0) => (Number.isFinite(+v) ? +v : d);
+        // Round to 2 or 1 decimal places, to keep stored coordinates short.
+        const r2 = (v) => Math.round(v * 100) / 100,
+          r1 = (v) => Math.round(v * 10) / 10;
+        // Short random id for papers and annotations.
+        const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const clone = (o) => JSON.parse(JSON.stringify(o));
+        // Small wrapper around localStorage for per-browser conveniences
+        // (theme, zoom, colours, thumbnail width). Never used for real data.
+        const ls = {
+          get(k, d) {
+            try {
+              const v = localStorage.getItem("annotome:" + k);
+              return v == null ? d : JSON.parse(v);
+            } catch {
+              return d;
+            }
+          },
+          set(k, v) {
+            try {
+              localStorage.setItem("annotome:" + k, JSON.stringify(v));
+            } catch {}
+          },
+        };
+        // The Archive folder has a reserved internal name.
+        const ARCH = "__archive";
+        // A random id for this browser tab. Every save is stamped with it, so when the
+        // database echoes our own save back to us we can recognise it and ignore it.
+        const SID = Math.random().toString(36).slice(2, 10);
+        const PDFLIB = "https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js";
+        try {
+          pdfjsLib.GlobalWorkerOptions.workerSrc =
+            "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+        } catch {}
+
+        // Handles to the services provided by Claude, filled in by init() at the bottom.
+        let db = null,
+          me = null,
+          assets = null,
+          dls = null,
+          setRef = null,
+          papCol = null,
+          annCol = null;
+        // Library state.
+        //   mode         "loading", "cloud" (synced) or "local" (nothing is saved)
+        //   papers       one object per paper, mirrored from the database
+        //   settings     the folder list and saved signatures
+        //   folder / q   the folder being shown and the search text
+        const S = {
+          mode: "loading",
+          papers: [],
+          papersReady: false,
+          settings: { folders: ["Reading"], sigs: [] },
+          setReady: false,
+          folder: "all",
+          q: "",
+        };
+        // cur holds everything about the paper that is open (null in the library).
+        // drag describes a mouse drag in progress (drawing, moving or resizing).
+        let cur = null,
+          drag = null,
+          clickCand = null,
+          dlgClose = null,
+          lastTap = null;
+        // Rendered size of each text box, used for hit-testing and export.
+        const measure = new Map();
+
+        // ========================================================================
+        // MESSAGES AND DIALOGS
+        // ========================================================================
+        let tT;
+        // Show a short message at the bottom of the screen.
+        function toast(m, ms = 2800) {
+          const t = $("#toast");
+          t.textContent = m;
+          t.classList.add("on");
+          clearTimeout(tT);
+          if (ms) tT = setTimeout(() => t.classList.remove("on"), ms);
+        }
+        function setLibNote(m) {
+          const n = $("#libNote");
+          n.textContent = m;
+          n.classList.toggle("hide", !m);
+        }
+        function setBanner(m) {
+          const b = $("#banner");
+          b.textContent = m;
+          b.classList.toggle("hide", !m);
+        }
+        // Turn a database error into a sentence a person can understand.
+        function errMsg(e) {
+          const c = e?.code;
+          if (c === "quota_exceeded")
+            return "Your library is full. Delete a few papers to make room.";
+          if (c === "resource_exhausted") return "Too many changes at once. Try again in a moment.";
+          if (c === "revoked" || c === "not_granted")
+            return "Lost the connection to your library. Reload the page.";
+          return e?.message || "Something went wrong";
+        }
+        function fmtSize(b) {
+          return b > 1048576
+            ? (b / 1048576).toFixed(1) + " MB"
+            : Math.max(1, Math.round(b / 1024)) + " KB";
+        }
+        // "5 min ago", "3 days ago" and so on.
+        function ago(t) {
+          if (!t) return "never opened";
+          const s = (Date.now() - t) / 1000;
+          if (s < 60) return "just now";
+          if (s < 3600) return Math.round(s / 60) + " min ago";
+          if (s < 86400) return Math.round(s / 3600) + " h ago";
+          if (s < 86400 * 30) return Math.round(s / 86400) + " days ago";
+          return new Date(t).toLocaleDateString();
+        }
+        // A small promise-based dialog, used instead of alert() and prompt() (which
+        // are blocked here). Resolves with the value of the button pressed, with the
+        // typed text when there is an input box, or with null when cancelled.
+        function dialog({ title, text = "", input = null, body = null, wide = false, buttons }) {
+          return new Promise((res) => {
+            const d = $("#dlg"),
+              card = d.querySelector(".card");
+            card.className = "card" + (wide ? " wide" : "");
+            card.innerHTML = "";
+            const h = document.createElement("h2");
+            h.textContent = title;
+            card.append(h);
+            if (text) {
+              const p = document.createElement("p");
+              p.textContent = text;
+              card.append(p);
+            }
+            let inp = null;
+            if (input != null) {
+              inp = document.createElement("input");
+              inp.className = "inp";
+              inp.value = input;
+              card.append(inp);
+            }
+            if (body) card.append(body);
+            const row = document.createElement("div");
+            row.className = "row";
+            for (const b of buttons) {
+              const e = document.createElement("button");
+              e.className = "btn" + (b.cls ? " " + b.cls : "");
+              e.textContent = b.label;
+              e.onclick = () => close(b.value);
+              row.append(e);
+            }
+            card.append(row);
+            const kd = (e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                close(null);
+              } else if (e.key === "Enter" && inp && document.activeElement === inp) {
+                e.preventDefault();
+                close(true);
+              }
+            };
+            function close(v) {
+              if (dlgClose !== close) return;
+              dlgClose = null;
+              d.classList.add("hide");
+              document.removeEventListener("keydown", kd, true);
+              res(v == null ? null : inp && v === true ? inp.value.trim() : v);
+            }
+            dlgClose = close;
+            d.onclick = (e) => {
+              if (e.target === d) close(null);
+            };
+            document.addEventListener("keydown", kd, true);
+            d.classList.remove("hide");
+            (inp || row.lastChild).focus();
+            if (inp) inp.select();
+          });
+        }
+        // Load a script on demand (used for pdf-lib, which is only needed for export).
+        function loadScript(src) {
+          return new Promise((ok, no) => {
+            const s = document.createElement("script");
+            s.src = src;
+            s.onload = ok;
+            s.onerror = () => no(new Error("Could not load the PDF export library"));
+            document.head.append(s);
+          });
+        }
+
+        // ========================================================================
+        // SAVING (WRITE QUEUE)
+        // ========================================================================
+        // Saves go through a queue so that only one write to a given document is in
+        // flight at a time. If the store is briefly unavailable, the write is retried
+        // once. "pend" counts writes in flight and drives the Saving.../Saved label.
+        const qs = new Map();
+        let pend = 0;
+        function enqueue(key, fn) {
+          pend++;
+          updSync();
+          const p = (qs.get(key) || Promise.resolve())
+            .then(fn)
+            .catch(async (e) => {
+              if (e?.code === "unavailable") {
+                await sleep(700 + Math.random() * 900);
+                return fn();
+              }
+              throw e;
+            })
+            .catch((e) => {
+              console.warn(e);
+              toast(errMsg(e));
+            })
+            .finally(() => {
+              pend--;
+              updSync();
+            });
+          qs.set(key, p);
+          return p;
+        }
+        // Update the save status in the reader top bar.
+        function updSync() {
+          const s = $("#sync");
+          if (!cur) {
+            s.innerHTML = "";
+            return;
+          }
+          if (cur.local) {
+            s.textContent = "Not saved to a library";
+            return;
+          }
+          s.innerHTML = pend
+            ? "<span>Saving…</span>"
+            : '<svg class="ic"><use href="#i-check"/></svg><span>Saved</span>';
+        }
+
+        // ========================================================================
+        // LIBRARY
+        // ========================================================================
+        // Display name of a folder ("" is Unsorted).
+        const fLabel = (f) =>
+          f === ARCH ? "Archive" : f === "" ? "Unsorted" : f === "all" ? "All papers" : f;
+        // Save the folder list and signatures. Refused until the settings have been
+        // read from the database at least once, so we never overwrite real settings
+        // with the defaults.
+        function saveSettings() {
+          if (!S.setReady) {
+            toast("Still loading your library, try again in a moment");
+            return false;
+          }
+          const body = { folders: S.settings.folders.slice(), sigs: S.settings.sigs.slice() };
+          enqueue("settings", () => setRef.set(body));
+          return true;
+        }
+        // Change some fields of a paper, locally at once and in the database in the background.
+        function paperUpdate(id, patch) {
+          const p = S.papers.find((x) => x.id === id);
+          if (p) Object.assign(p, patch);
+          renderLib();
+          if (papCol) enqueue("p:" + id, () => papCol.doc(id).update(patch));
+        }
+        // Redraw the folder rail and the list of papers. Called whenever the papers,
+        // the folders, the chosen folder or the search text change.
+        function renderLib() {
+          const ps = S.papers,
+            F = S.settings.folders,
+            cnt = (f) => ps.filter((p) => (p.folder || "") === f).length;
+          const fo = (f, icon, del) =>
+            `<div class="fo${S.folder === f ? " on" : ""}" data-f="${esc(f)}" role="button" tabindex="0"><svg class="ic"><use href="#${icon}"/></svg><span>${esc(fLabel(f))}</span><em>${f === "all" ? ps.filter((p) => p.folder !== ARCH).length : cnt(f)}</em>${del ? `<button class="ib fx" data-delf="${esc(f)}" title="Delete folder"><svg class="ic"><use href="#i-x"/></svg></button>` : ""}</div>`;
+          $("#rail").classList.toggle("hide", S.mode === "local");
+          $(".libbody").classList.toggle("solo", S.mode === "local");
+          $("#rail").innerHTML =
+            fo("all", "i-all") +
+            fo("", "i-inbox") +
+            `<div class="rhead">Folders</div>` +
+            F.map((f) => fo(f, "i-folder", true)).join("") +
+            `<button class="fo add" id="addF"><svg class="ic"><use href="#i-plus"/></svg><span>New folder</span></button><div class="rhead"></div>` +
+            fo(ARCH, "i-arch");
+          const q = S.q;
+          let list = q
+            ? ps.filter((p) => (p.name || "").toLowerCase().includes(q))
+            : S.folder === "all"
+              ? ps.filter((p) => p.folder !== ARCH)
+              : ps.filter((p) => (p.folder || "") === S.folder);
+          list.sort((a, b) => (num(b.opened) || num(b.added)) - (num(a.opened) || num(a.added)));
+          $("#fname").textContent = q ? `Results for “${$("#q").value.trim()}”` : fLabel(S.folder);
+          $("#fsub").textContent =
+            S.mode === "local"
+              ? "Open a PDF from your computer to start reading."
+              : !S.papersReady
+                ? "Loading your library…"
+                : `${list.length} ${list.length === 1 ? "paper" : "papers"}`;
+          const opts = (p) =>
+            ["", ...F, ARCH]
+              .map(
+                (f) =>
+                  `<option value="${esc(f)}"${(p.folder || "") === f ? " selected" : ""}>${esc(fLabel(f))}</option>`,
+              )
+              .join("") +
+            (p.folder && p.folder !== ARCH && !F.includes(p.folder)
+              ? `<option selected value="${esc(p.folder)}">${esc(p.folder)}</option>`
+              : "");
+          const rows = list
+            .map((p) => {
+              const pg = Math.max(1, num(p.page, 1)),
+                n = num(p.pages);
+              const pr = n ? Math.min(100, Math.round((pg / n) * 100)) : 0;
+              return `<div class="prow"><button class="open" data-open="${esc(p.id)}"><span class="doc"></span><span class="nm">${esc(p.name || "Untitled")}</span><span class="meta">${q ? `<span>${esc(fLabel(p.folder || ""))}</span>` : ""}<span>${n ? `page ${pg} of ${n}` : ""}</span><span class="pbar"><i style="width:${pr}%"></i></span><span>${esc(ago(num(p.opened)))}</span></span></button>
+    <select class="mv" data-mv="${esc(p.id)}" title="Move to folder">${opts(p)}</select><button class="ib" data-ren="${esc(p.id)}" title="Rename"><svg class="ic"><use href="#i-edit"/></svg></button><button class="ib" data-delp="${esc(p.id)}" title="Delete"><svg class="ic"><use href="#i-del"/></svg></button></div>`;
+            })
+            .join("");
+          if (rows) {
+            $("#rows").innerHTML = rows;
+            return;
+          }
+          const none = !ps.length || S.mode === "local";
+          $("#rows").innerHTML =
+            S.papersReady || S.mode === "local"
+              ? `<div class="empty">${none ? heroSvg() : ""}<h2>${q ? "No papers match that search" : none ? "Your reading pile starts here" : "Nothing in this folder yet"}</h2><p>${q ? "Try another word from the title." : none ? "Drop a PDF anywhere on this page, or upload one. Your highlights and notes follow you to every device you sign in on." : "Upload a PDF while this folder is open, or move a paper here from its row."}</p>${q ? "" : '<button class="btn pri" data-up="1"><svg class="ic"><use href="#i-up"/></svg>Upload PDF</button>'}</div>`
+              : "";
+        }
+        // The illustration shown when the library is empty.
+        function heroSvg() {
+          return `<svg viewBox="0 0 300 210" aria-hidden="true"><rect x="86" y="24" width="140" height="178" rx="5" fill="#000" opacity=".35" transform="translate(7 7)"/><g transform="rotate(-4 156 113)"><rect x="86" y="24" width="140" height="178" rx="5" fill="#f5f6f8"/><g fill="#c9ced8"><rect x="102" y="42" width="84" height="7"/><rect x="102" y="62" width="106" height="4"/><rect x="102" y="72" width="100" height="4"/><rect x="102" y="82" width="108" height="4"/><rect x="102" y="92" width="76" height="4"/><rect x="102" y="110" width="104" height="4"/><rect x="102" y="120" width="108" height="4"/><rect x="102" y="130" width="96" height="4"/><rect x="102" y="140" width="106" height="4"/><rect x="102" y="158" width="100" height="4"/><rect x="102" y="168" width="70" height="4"/></g><rect x="99" y="69" width="112" height="9" fill="#ffb400" opacity=".6"/><rect x="99" y="79" width="70" height="9" fill="#ffb400" opacity=".6"/><rect x="102" y="146" width="96" height="2" fill="#e6261f"/><path d="M196 104h26v17h-12l-8 6v-6h-6z" fill="#ffb400" stroke="#7a5600" stroke-width="1.2"/></g><g transform="rotate(38 250 150)"><rect x="236" y="96" width="24" height="96" rx="5" fill="#ffb400"/><rect x="236" y="96" width="24" height="22" rx="5" fill="#2a2f3a"/><path d="M240 192h16l-3 14h-10z" fill="#d68f00"/></g></svg>`;
+        }
+
+        // Library controls: search, upload button, folder clicks, row buttons.
+        $("#q").addEventListener("input", (e) => {
+          S.q = e.target.value.trim().toLowerCase();
+          renderLib();
+        });
+        $("#upBtn").onclick = () => $("#upIn").click();
+        $("#upIn").onchange = (e) => {
+          const f = [...e.target.files];
+          e.target.value = "";
+          uploadFiles(f);
+        };
+        $("#rail").addEventListener("click", (e) => {
+          const x = e.target.closest("[data-delf]");
+          if (x) {
+            e.stopPropagation();
+            delFolder(x.dataset.delf);
+            return;
+          }
+          if (e.target.closest("#addF")) {
+            addFolder();
+            return;
+          }
+          const f = e.target.closest(".fo[data-f]");
+          if (f) {
+            S.folder = f.dataset.f;
+            S.q = "";
+            $("#q").value = "";
+            renderLib();
+          }
+        });
+        $("#rail").addEventListener("keydown", (e) => {
+          if ((e.key === "Enter" || e.key === " ") && e.target.matches(".fo[data-f]")) {
+            e.preventDefault();
+            e.target.click();
+          }
+        });
+        $("#rows").addEventListener("click", (e) => {
+          if (e.target.closest("[data-up]")) {
+            $("#upIn").click();
+            return;
+          }
+          const id = (e.target.closest("[data-open],[data-ren],[data-delp]") || {}).dataset;
+          if (!id) return;
+          const p = S.papers.find((x) => x.id === (id.open || id.ren || id.delp));
+          if (!p) return;
+          if (id.open) openPaper(p);
+          else if (id.ren) renamePaper(p);
+          else delPaper(p);
+        });
+        $("#rows").addEventListener("change", (e) => {
+          const s = e.target.closest("[data-mv]");
+          if (s) paperUpdate(s.dataset.mv, { folder: s.value });
+        });
+        // Drag and drop PDFs anywhere on the library to upload them.
+        let dragDepth = 0;
+        document.addEventListener("dragenter", (e) => {
+          if ($("#lib").classList.contains("hide") || !e.dataTransfer?.types?.includes("Files"))
+            return;
+          dragDepth++;
+          $("#drop").classList.remove("hide");
+        });
+        document.addEventListener("dragleave", () => {
+          if (--dragDepth <= 0) {
+            dragDepth = 0;
+            $("#drop").classList.add("hide");
+          }
+        });
+        document.addEventListener("dragover", (e) => {
+          if (e.dataTransfer?.types?.includes("Files")) e.preventDefault();
+        });
+        document.addEventListener("drop", (e) => {
+          e.preventDefault();
+          dragDepth = 0;
+          $("#drop").classList.add("hide");
+          if (!$("#lib").classList.contains("hide"))
+            uploadFiles([...(e.dataTransfer?.files || [])]);
+        });
+
+        // Folder management. Deleting a folder never deletes papers, they move to Unsorted.
+        async function addFolder() {
+          const n = await dialog({
+            title: "New folder",
+            input: "",
+            buttons: [
+              { label: "Cancel", value: null },
+              { label: "Create", value: true, cls: "pri" },
+            ],
+          });
+          if (!n) return;
+          const name = n.slice(0, 60);
+          if (["all", ARCH].includes(name.toLowerCase()) || S.settings.folders.includes(name)) {
+            toast("That folder name is taken");
+            return;
+          }
+          S.settings.folders = [...S.settings.folders, name];
+          if (saveSettings()) {
+            S.folder = name;
+            renderLib();
+          } else S.settings.folders = S.settings.folders.filter((f) => f !== name);
+        }
+        async function delFolder(f) {
+          const ok = await dialog({
+            title: `Delete “${f}”?`,
+            text: "Papers in it move to Unsorted. Nothing is deleted.",
+            buttons: [
+              { label: "Cancel", value: null },
+              { label: "Delete folder", value: 1, cls: "danger" },
+            ],
+          });
+          if (!ok) return;
+          const prev = S.settings.folders;
+          S.settings.folders = prev.filter((x) => x !== f);
+          if (!saveSettings()) {
+            S.settings.folders = prev;
+            return;
+          }
+          for (const p of S.papers.filter((p) => p.folder === f)) paperUpdate(p.id, { folder: "" });
+          if (S.folder === f) S.folder = "all";
+          renderLib();
+        }
+        async function renamePaper(p) {
+          const n = await dialog({
+            title: "Rename paper",
+            input: p.name || "",
+            buttons: [
+              { label: "Cancel", value: null },
+              { label: "Rename", value: true, cls: "pri" },
+            ],
+          });
+          if (n) paperUpdate(p.id, { name: n.slice(0, 300) });
+        }
+        // Delete a paper: its notes, its record, and the stored PDF file.
+        async function delPaper(p) {
+          const ok = await dialog({
+            title: "Delete this paper?",
+            text: `“${p.name}” and all of its notes will be removed from your library. This can't be undone.`,
+            buttons: [
+              { label: "Cancel", value: null },
+              { label: "Delete", value: 1, cls: "danger" },
+            ],
+          });
+          if (!ok) return;
+          try {
+            const s = await annCol.where("pid", "==", p.id).get();
+            for (const d of s.docs) await annCol.doc(d.id).delete();
+            await papCol.doc(p.id).delete();
+            if (assets && p.asset) assets.delete(p.asset).catch(() => {});
+            toast("Deleted");
+          } catch (e) {
+            toast(errMsg(e));
+          }
+        }
+        // Open a PDF briefly just to count its pages (and to reject files that are not PDFs).
+        async function pageCount(buf) {
+          try {
+            const d = await pdfjsLib.getDocument({
+              data: new Uint8Array(buf.slice(0)),
+              isEvalSupported: false,
+            }).promise;
+            const n = d.numPages;
+            d.destroy();
+            return n;
+          } catch {
+            return 0;
+          }
+        }
+        // Upload one or more PDFs into the current folder. In local mode the first
+        // file is simply opened, since there is nowhere to store it.
+        async function uploadFiles(files) {
+          files = files.filter((f) => /\.pdf$/i.test(f.name) || f.type === "application/pdf");
+          if (!files.length) {
+            toast("Choose a PDF file");
+            return;
+          }
+          if (S.mode !== "cloud") {
+            openLocal(files[0]);
+            return;
+          }
+          const folder = S.folder === "all" || S.folder === ARCH || S.q ? "" : S.folder;
+          for (const f of files) {
+            if (f.size > 32 * 1024 * 1024) {
+              toast(`${f.name} is over 32 MB, the upload limit`);
+              continue;
+            }
+            toast(`Uploading ${f.name}…`, 0);
+            try {
+              const pages = await pageCount(await f.arrayBuffer());
+              if (!pages) {
+                toast(`${f.name} couldn't be read as a PDF`);
+                continue;
+              }
+              const a = await assets.upload(f);
+              await papCol
+                .doc("p" + uid())
+                .set({
+                  name: f.name.replace(/\.pdf$/i, "").slice(0, 300),
+                  asset: a.id,
+                  url: a.url || "",
+                  size: a.sizeBytes || f.size,
+                  pages,
+                  folder,
+                  added: Date.now(),
+                  opened: 0,
+                  page: 1,
+                });
+              toast(`Added ${f.name}`);
+            } catch (e) {
+              toast(errMsg(e));
+            }
+          }
+        }
+
+        // ========================================================================
+        // OPENING AND CLOSING A PAPER
+        // ========================================================================
+        // Work out the address of a stored file from what the database recorded.
+        const assetUrl = (url, id) => {
+          url = String(url || "");
+          return url.startsWith("/_blob/") ||
+            url.startsWith("https://") ||
+            url.startsWith("data:image/")
+            ? url
+            : "/_blob/" + encodeURIComponent(id || "");
+        };
+        function showView(v) {
+          $("#lib").classList.toggle("hide", v !== "lib");
+          $("#rd").classList.toggle("hide", v !== "rd");
+        }
+        // Download a stored PDF (showing progress) and open it in the reader.
+        async function openPaper(p) {
+          showView("rd");
+          resetReader(p.name);
+          setBanner("Opening…");
+          try {
+            const r = await fetch(assetUrl(p.url, p.asset));
+            if (!r.ok) throw new Error("The PDF could not be downloaded (" + r.status + ")");
+            const total = +r.headers.get("content-length") || num(p.size);
+            let chunks = [],
+              got = 0;
+            if (r.body?.getReader) {
+              const rd = r.body.getReader();
+              for (;;) {
+                const { done, value } = await rd.read();
+                if (done) break;
+                chunks.push(value);
+                got += value.length;
+                setBanner(
+                  `Loading paper… ${total ? Math.min(100, Math.round((got / total) * 100)) + "%" : fmtSize(got)}`,
+                );
+              }
+            } else {
+              const b = new Uint8Array(await r.arrayBuffer());
+              chunks = [b];
+              got = b.length;
+            }
+            const bytes = new Uint8Array(got);
+            let o = 0;
+            for (const c of chunks) {
+              bytes.set(c, o);
+              o += c.length;
+            }
+            await loadDoc(bytes, p, false);
+            paperUpdate(p.id, { opened: Date.now() });
+          } catch (e) {
+            console.warn(e);
+            toast(e.message || "Could not open this paper");
+            closePaper();
+          }
+        }
+        // Open a PDF from the computer without saving it (local mode).
+        async function openLocal(file) {
+          showView("rd");
+          resetReader(file.name);
+          setBanner("Opening…");
+          try {
+            await loadDoc(
+              new Uint8Array(await file.arrayBuffer()),
+              { id: "local", name: file.name.replace(/\.pdf$/i, ""), page: 1 },
+              true,
+            );
+          } catch (e) {
+            toast("That file could not be opened as a PDF");
+            closePaper();
+          }
+        }
+        function resetReader(name) {
+          $("#ttl").textContent = name || "";
+          $("#pages").innerHTML = "";
+          $("#thumbs").innerHTML = "";
+          $("#tools").classList.add("off");
+          $("#sbar").classList.add("hide");
+          setBanner("");
+        }
+        // Prepare the reader for a PDF: load it with PDF.js, measure every page,
+        // build the page column, restore zoom and reading position, then start
+        // loading the saved annotations.
+        //   c.A     all annotations of this paper
+        //   c.hist  undo stack (snapshots of c.A as JSON); c.redo is the redo stack
+        //   c.last  per page, the JSON last saved to (or read from) the database
+        //   c.rt    per page, the time stamp of the newest version we know about
+        async function loadDoc(bytes, p, local) {
+          const pdf = await pdfjsLib.getDocument({
+            data: bytes.slice(),
+            isEvalSupported: false,
+            useSystemFonts: true,
+          }).promise;
+          const c = {
+            p,
+            pdf,
+            bytes,
+            local,
+            pages: [],
+            A: [],
+            hist: [],
+            redo: [],
+            last: {},
+            st: {},
+            ready: local,
+            tool: "select",
+            sel: null,
+            zoom: ls.get("zoom", "fit"),
+            scale: 1,
+            tc: {},
+            rt: {},
+            hits: [],
+            hi: -1,
+            savedPage: num(p.page, 1),
+            pageNow: 0,
+            localSigs: [],
+          };
+          cur = c;
+          for (let i = 1; i <= pdf.numPages; i++) {
+            const pg = await pdf.getPage(i);
+            const vp = pg.getViewport({ scale: 1 });
+            c.pages.push({ n: i, pg, vp, w: vp.width, h: vp.height, rendered: 0, tlDone: false });
+            if (i % 20 === 0) setBanner(`Preparing pages… ${i} of ${pdf.numPages}`);
+          }
+          if (cur !== c) return;
+          $("#pgN").textContent = pdf.numPages;
+          $("#dl").classList.toggle("hide", !dls);
+          $("#fin").classList.toggle("hide", local);
+          buildPages();
+          applyZoom();
+          scrollToPage(Math.min(pdf.numPages, Math.max(1, num(p.page, 1))));
+          const th = ls.get("thumbs", innerWidth > 1000);
+          $("#thumbs").classList.toggle("hide", !th);
+          $("#thr").classList.toggle("hide", !th);
+          $("#thBtn").classList.toggle("on", th);
+          buildThumbs();
+          setTool("select");
+          updSync();
+          onScroll();
+          if (local) {
+            setBanner("");
+            $("#tools").classList.remove("off");
+          } else subscribeAnn(c);
+        }
+        // Leave the reader: finish any edit, save what is pending, and go back to the library.
+        function closePaper() {
+          const c = cur;
+          if (c) {
+            if (c.edit) finishEdit();
+            closeNote(true);
+            flushSaves(c);
+            c.unsub?.();
+            clearTimeout(c.posT);
+            if (!c.local && c.pageNow && c.pageNow !== c.savedPage)
+              paperUpdate(c.p.id, { page: c.pageNow });
+            cur = null;
+            setTimeout(() => {
+              try {
+                c.pdf.destroy();
+              } catch {}
+            }, 4000);
+          }
+          hidePops();
+          $("#pages").innerHTML = "";
+          $("#thumbs").innerHTML = "";
+          setBanner("");
+          updSync();
+          showView("lib");
+          renderLib();
+        }
+        $("#back").onclick = closePaper;
+
+        // ========================================================================
+        // SYNCING ANNOTATIONS
+        // ========================================================================
+        // Where things are stored, all inside the viewer's private folder:
+        //   data/users/<id>/settings                       folders and saved signatures
+        //   data/users/<id>/lists/papers/<paperId>         one document per paper
+        //   data/users/<id>/lists/annots/<paperId>_<page>  all annotations on one page
+        // Keeping one document per page means two devices editing different pages
+        // never overwrite each other.
+        //
+        // Minimal sanity check for annotation objects read from the database.
+        const validA = (a) =>
+          a &&
+          typeof a === "object" &&
+          typeof a.id === "string" &&
+          typeof a.type === "string" &&
+          Number.isFinite(+a.page);
+        // Listen to the annotation documents of the open paper.
+        // The first complete answer fills the page and unlocks the tools. After that,
+        // changes from another device are applied, but only when they are newer than
+        // what we have, were not written by this tab, and this page has no unsaved
+        // local edits (local edits always win and are saved over the remote copy).
+        function subscribeAnn(c) {
+          setBanner("Loading your notes…");
+          const tm = setTimeout(() => {
+            if (cur === c && !c.ready)
+              setBanner(
+                "Your notes can't be reached yet, so editing is paused. It resumes on its own once they load.",
+              );
+          }, 10000);
+          c.unsub = annCol.where("pid", "==", c.p.id).onSnapshot(
+            (s) => {
+              if (cur !== c) return;
+              for (const d of s.docs) {
+                if (d.metadata?.hasPendingWrites) continue;
+                const v = d.data() || {},
+                  n = num(v.page);
+                if (!n) continue;
+                if (c.ready && v.w === SID) continue;
+                if (c.ready && num(v.t) <= num(c.rt[n])) continue;
+                c.rt[n] = Math.max(num(c.rt[n]), num(v.t));
+                const items = (Array.isArray(v.items) ? v.items : [])
+                  .filter(validA)
+                  .map((a) => ({ ...a, page: n }));
+                const js = JSON.stringify(items);
+                if (c.last[n] === js) continue;
+                const local = JSON.stringify(c.A.filter((a) => a.page === n));
+                if (c.ready && local !== (c.last[n] ?? "[]")) {
+                  c.last[n] = js;
+                  continue;
+                }
+                if (c.edit?.page === n || c.note?.a.page === n) {
+                  c.last[n] = js;
+                  continue;
+                }
+                const mig = migrate(items);
+                c.A = c.A.filter((a) => a.page !== n).concat(mig);
+                c.last[n] = js;
+                drawPage(n);
+                if (c.ready && mig !== items) schedSave(n);
+              }
+              if (!s.metadata.fromCache && !c.ready) {
+                c.ready = true;
+                clearTimeout(tm);
+                setBanner("");
+                $("#tools").classList.remove("off");
+                for (const n of new Set(c.A.map((a) => a.page)))
+                  if (JSON.stringify(c.A.filter((a) => a.page === n)) !== (c.last[n] ?? "[]"))
+                    schedSave(n);
+              }
+            },
+            (e) => {
+              if (cur === c) {
+                clearTimeout(tm);
+                setBanner(
+                  "Your notes could not be loaded, so editing is paused. Go back and reopen the paper to try again.",
+                );
+              }
+            },
+          );
+        }
+        // Comments used to be separate note icons linked to a highlight with "ref".
+        // Now a comment is stored on the highlight itself. This converts old data.
+        function migrate(items) {
+          if (!items.some((a) => a.type === "note" && a.ref)) return items;
+          const out = items.map((a) => ({ ...a }));
+          for (const nt of out.filter((a) => a.type === "note" && a.ref)) {
+            const h = out.find((x) => x.id === nt.ref && isMark(x));
+            if (!h) continue;
+            h.comment = [h.comment, nt.text].filter(Boolean).join("\n\n");
+            out.splice(out.indexOf(nt), 1);
+          }
+          for (const a of out) delete a.ref;
+          return out;
+        }
+        // Write one page of annotations, unless it is unchanged since the last save.
+        function savePage(c, n) {
+          if (c.local || !c.ready) return;
+          enqueue("a:" + c.p.id + "_" + n, async () => {
+            const items = c.A.filter((a) => a.page === n);
+            const js = JSON.stringify(items);
+            if (c.last[n] === js || (c.last[n] == null && js === "[]")) return;
+            const t = Math.max(Date.now(), num(c.rt[n]) + 1);
+            await annCol
+              .doc(c.p.id + "_" + n)
+              .set({ pid: c.p.id, page: n, items: clone(items), t, w: SID });
+            c.last[n] = js;
+            c.rt[n] = Math.max(num(c.rt[n]), t);
+          });
+        }
+        // Save a page shortly after it changes, so a burst of edits becomes one write.
+        function schedSave(n) {
+          const c = cur;
+          if (!c || c.local) return;
+          clearTimeout(c.st[n]);
+          c.st[n] = setTimeout(() => {
+            delete c.st[n];
+            savePage(c, n);
+          }, 450);
+        }
+        function flushSaves(c) {
+          for (const n in c.st) {
+            clearTimeout(c.st[n]);
+            delete c.st[n];
+            savePage(c, +n);
+          }
+        }
+        // Undo and redo. Before every change the whole annotation list is copied as
+        // JSON (pushHist), so undo simply restores the previous copy.
+        const snap = () => JSON.stringify(cur.A);
+        function pushHist(before) {
+          cur.hist.push(before);
+          if (cur.hist.length > 200) cur.hist.shift();
+          cur.redo = [];
+          updUI();
+        }
+        // After any change: redraw the affected pages and schedule their save.
+        function changed(pages) {
+          for (const n of new Set(pages)) {
+            drawPage(n);
+            schedSave(n);
+          }
+        }
+        function allPages(a, b) {
+          return [...new Set([...a, ...b].map((x) => x.page))];
+        }
+        function undo() {
+          if (!cur?.hist.length || !canEdit()) return;
+          if (cur.edit) finishEdit();
+          const prev = JSON.parse(cur.hist.pop());
+          cur.redo.push(snap());
+          const pg = allPages(cur.A, prev);
+          cur.A = prev;
+          cur.sel = null;
+          changed(pg);
+          updUI();
+        }
+        function redo() {
+          if (!cur?.redo.length || !canEdit()) return;
+          const nx = JSON.parse(cur.redo.pop());
+          cur.hist.push(snap());
+          const pg = allPages(cur.A, nx);
+          cur.A = nx;
+          cur.sel = null;
+          changed(pg);
+          updUI();
+        }
+        // Editing is allowed once saved notes have loaded (or straight away in local mode).
+        const canEdit = () => cur && (cur.local || cur.ready);
+
+        // ========================================================================
+        // PAGES, ZOOM AND THUMBNAILS
+        // ========================================================================
+        // Create one stacked element per page, bottom to top:
+        //   canvas      the page picture rendered by PDF.js
+        //   .textLayer  invisible, selectable text
+        //   svg.an      highlights, underlines, ink and shapes
+        //   .ov         HTML overlay: text boxes, comment icons, selection box
+        //   .il         input layer that catches clicks while a drawing tool is active
+        // All annotation coordinates are in PDF points at 100% zoom, measured from the
+        // top-left corner, so zooming only changes the size of the boxes.
+        function buildPages() {
+          const box = $("#pages");
+          box.innerHTML = "";
+          for (const P of cur.pages) {
+            const el = document.createElement("div");
+            el.className = "pg";
+            el.dataset.n = P.n;
+            el.innerHTML = `<canvas></canvas><div class="textLayer"></div><svg class="an" viewBox="0 0 ${P.w} ${P.h}" preserveAspectRatio="none"></svg><div class="ov"></div><div class="il"></div>`;
+            P.el = el;
+            P.cv = el.children[0];
+            P.tl = el.children[1];
+            P.svg = el.children[2];
+            P.ov = el.children[3];
+            box.append(el);
+          }
+        }
+        // Zoom. "fit" makes the widest page fill the available width.
+        function fitScale() {
+          const w = $("#scroller").clientWidth - 48;
+          const mw = Math.max(...cur.pages.map((P) => P.w));
+          return Math.max(0.3, Math.min(3, w / mw));
+        }
+        function applyZoom(z) {
+          if (!cur) return;
+          if (z != null) {
+            cur.zoom = z;
+            ls.set("zoom", z);
+          }
+          const anc = anchor();
+          cur.scale = cur.zoom === "fit" ? fitScale() : cur.zoom;
+          $("#pages").style.setProperty("--scale-factor", cur.scale);
+          for (const P of cur.pages) {
+            P.el.style.width = P.w * cur.scale + "px";
+            P.el.style.height = P.h * cur.scale + "px";
+          }
+          if (anc) restore(anc);
+          $("#zl").textContent = Math.round(cur.scale * 100) + "%";
+          renderVisible();
+        }
+        // Remember which part of which page is at the top, so zooming keeps your place.
+        function anchor() {
+          if (!cur.pageNow) return null;
+          const P = cur.pages[cur.pageNow - 1];
+          const sr = $("#scroller").getBoundingClientRect(),
+            r = P.el.getBoundingClientRect();
+          return { P, f: (sr.top - r.top) / r.height };
+        }
+        function restore(a) {
+          $("#scroller").scrollTop = a.P.el.offsetTop + a.f * a.P.el.offsetHeight;
+        }
+        function scrollToPage(n) {
+          const P = cur.pages[n - 1];
+          if (P) $("#scroller").scrollTop = P.el.offsetTop - 14;
+        }
+        $("#zi").onclick = () => applyZoom(Math.min(4, r2(cur.scale * 1.15)));
+        $("#zo").onclick = () => applyZoom(Math.max(0.3, r2(cur.scale / 1.15)));
+        $("#zl").onclick = () => applyZoom("fit");
+        addEventListener("resize", () => {
+          if (cur && cur.zoom === "fit") applyZoom();
+        });
+        // Text content of a page (cached), used for the text layer and for search.
+        async function getTC(n) {
+          return (cur.tc[n] ??= cur.pages[n - 1].pg.getTextContent());
+        }
+        // Draw a page at the current zoom (sharp on high-resolution screens), then,
+        // the first time only, build its selectable text layer. The new picture
+        // replaces the old one only when ready, so pages do not flash blank.
+        async function renderPage(P) {
+          const c = cur,
+            sc = c.scale;
+          if (P.rendered === sc) return;
+          P.rendered = sc;
+          const dpr = Math.min(devicePixelRatio || 1, 2.5),
+            vp = P.pg.getViewport({ scale: sc * dpr });
+          try {
+            P.task?.cancel();
+          } catch {}
+          const cv = document.createElement("canvas");
+          cv.width = Math.floor(vp.width);
+          cv.height = Math.floor(vp.height);
+          const task = P.pg.render({ canvasContext: cv.getContext("2d"), viewport: vp });
+          P.task = task;
+          try {
+            await task.promise;
+          } catch {
+            if (P.rendered === sc) P.rendered = 0;
+            return;
+          }
+          if (cur !== c || P.rendered !== sc) return;
+          P.cv.replaceWith(cv);
+          P.cv = cv;
+          if (!P.tlDone) {
+            P.tlDone = true;
+            const tc = await getTC(P.n);
+            if (cur !== c) return;
+            const divs = [];
+            try {
+              await pdfjsLib.renderTextLayer({
+                textContentSource: tc,
+                container: P.tl,
+                viewport: P.pg.getViewport({ scale: sc }),
+                textDivs: divs,
+              }).promise;
+            } catch (e) {
+              console.warn(e);
+            }
+            P.divs = divs;
+            const eoc = document.createElement("div");
+            eoc.className = "endOfContent";
+            P.tl.append(eoc);
+            markHits();
+          }
+          drawPage(P.n);
+        }
+        // Render pages near the visible area. For long documents, pages far away are
+        // released to save memory and redrawn when you scroll back.
+        function renderVisible() {
+          const sr = $("#scroller").getBoundingClientRect(),
+            many = cur.pages.length > 40;
+          for (const P of cur.pages) {
+            const r = P.el.getBoundingClientRect();
+            if (r.bottom > sr.top - 900 && r.top < sr.bottom + 900) renderPage(P);
+            else if (many && P.rendered && (r.bottom < sr.top - 6000 || r.top > sr.bottom + 6000)) {
+              try {
+                P.task?.cancel();
+              } catch {}
+              const c = document.createElement("canvas");
+              P.cv.replaceWith(c);
+              P.cv = c;
+              P.rendered = 0;
+            }
+          }
+        }
+        // Work out which page you are reading, update the page box and thumbnails,
+        // and save the reading position a moment after you stop scrolling.
+        function trackPage() {
+          const sr = $("#scroller").getBoundingClientRect(),
+            mid = sr.top + sr.height * 0.3;
+          let n = 1;
+          for (const P of cur.pages) {
+            if (P.el.getBoundingClientRect().top <= mid) n = P.n;
+            else break;
+          }
+          if (n === cur.pageNow) return;
+          cur.pageNow = n;
+          if (document.activeElement !== $("#pgIn")) $("#pgIn").value = n;
+          $$("#thumbs .th.on").forEach((b) => b.classList.remove("on"));
+          const tb = $(`#thumbs .th[data-n="${n}"]`);
+          if (tb) {
+            tb.classList.add("on");
+            if (!$("#thumbs").classList.contains("hide")) tb.scrollIntoView({ block: "nearest" });
+          }
+          const c = cur;
+          clearTimeout(c.posT);
+          c.posT = setTimeout(() => {
+            if (!c.local && c.pageNow !== c.savedPage) {
+              c.savedPage = c.pageNow;
+              paperUpdate(c.p.id, { page: c.pageNow });
+            }
+          }, 1500);
+        }
+        let rafS = 0;
+        // Scrolling is handled at most once per animation frame.
+        function onScroll() {
+          if (!cur) return;
+          renderVisible();
+          trackPage();
+          if (cur.note) placeNote();
+          $("#selPop").classList.add("hide");
+        }
+        $("#scroller").addEventListener(
+          "scroll",
+          () => {
+            if (rafS) return;
+            rafS = requestAnimationFrame(() => {
+              rafS = 0;
+              onScroll();
+            });
+          },
+          { passive: true },
+        );
+        $("#pgIn").addEventListener("change", (e) => {
+          const n = Math.round(num(e.target.value, 1));
+          scrollToPage(Math.min(cur.pages.length, Math.max(1, n)));
+          e.target.blur();
+        });
+        $("#pgIn").addEventListener("keydown", (e) => {
+          if (e.key === "Enter") e.target.dispatchEvent(new Event("change"));
+        });
+
+        /* thumbnails */
+        // Page thumbnails, drawn only when they scroll into view in the sidebar.
+        function buildThumbs() {
+          const th = $("#thumbs");
+          th.innerHTML = "";
+          cur.thIO?.disconnect();
+          cur.thIO = new IntersectionObserver(
+            (es) => {
+              for (const e of es)
+                if (e.isIntersecting) {
+                  cur.thIO.unobserve(e.target);
+                  renderThumb(+e.target.dataset.n);
+                }
+            },
+            { root: th, rootMargin: "500px 0px" },
+          );
+          for (const P of cur.pages) {
+            const b = document.createElement("button");
+            b.className = "th";
+            b.dataset.n = P.n;
+            b.innerHTML = `<span class="tc" style="aspect-ratio:${P.w}/${P.h}"></span><span>${P.n}</span>`;
+            th.append(b);
+            cur.thIO.observe(b);
+          }
+        }
+        async function renderThumb(n) {
+          const c = cur,
+            P = c.pages[n - 1],
+            vp = P.pg.getViewport({ scale: 420 / P.w });
+          const cv = document.createElement("canvas");
+          cv.width = vp.width;
+          cv.height = vp.height;
+          try {
+            await P.pg.render({ canvasContext: cv.getContext("2d"), viewport: vp }).promise;
+          } catch {
+            return;
+          }
+          if (cur === c) $(`#thumbs .th[data-n="${n}"] .tc`)?.append(cv);
+        }
+        $("#thumbs").addEventListener("click", (e) => {
+          const b = e.target.closest(".th");
+          if (b) scrollToPage(+b.dataset.n);
+        });
+        $("#thBtn").onclick = () => {
+          const on = $("#thumbs").classList.toggle("hide");
+          $("#thr").classList.toggle("hide", on);
+          $("#thBtn").classList.toggle("on", !on);
+          ls.set("thumbs", !on);
+          if (cur.zoom === "fit") applyZoom();
+          trackPage();
+        };
+
+        // Dragging the right edge of the thumbnail sidebar resizes it (double-click resets).
+        const thr = $("#thr");
+        let thDrag = null;
+        function setThW(w) {
+          w = Math.max(90, Math.min(420, Math.round(num(w, 150))));
+          $("#thumbs").style.width = w + "px";
+          return w;
+        }
+        setThW(ls.get("thw", 150));
+        const thDone = () => {
+          ls.set("thw", $("#thumbs").offsetWidth);
+          if (cur?.zoom === "fit") applyZoom();
+        };
+        thr.addEventListener("pointerdown", (e) => {
+          e.preventDefault();
+          thr.setPointerCapture(e.pointerId);
+          thDrag = { x: e.clientX, w: $("#thumbs").offsetWidth };
+          thr.classList.add("on");
+        });
+        thr.addEventListener("pointermove", (e) => {
+          if (thDrag) setThW(thDrag.w + e.clientX - thDrag.x);
+        });
+        thr.addEventListener("pointerup", () => {
+          if (!thDrag) return;
+          thDrag = null;
+          thr.classList.remove("on");
+          thDone();
+        });
+        thr.addEventListener("dblclick", () => {
+          setThW(150);
+          thDone();
+        });
+
+        // ========================================================================
+        // LIGHT AND DARK THEME
+        // ========================================================================
+        // Light/dark switch for the app chrome. The PDF pages themselves stay white.
+        function setUI(m) {
+          document.documentElement.dataset.ui = m;
+          ls.set("ui", m);
+          for (const b of $$(".thm")) {
+            b.title = m === "light" ? "Switch to dark mode" : "Switch to light mode";
+            b.innerHTML = `<svg class="ic"><use href="#i-${m === "light" ? "moon" : "sun"}"/></svg>`;
+          }
+        }
+        setUI(ls.get("ui", "dark") === "light" ? "light" : "dark");
+        document.addEventListener("click", (e) => {
+          if (e.target.closest(".thm"))
+            setUI(document.documentElement.dataset.ui === "light" ? "dark" : "light");
+        });
+
+        // ========================================================================
+        // DRAWING ANNOTATIONS
+        // ========================================================================
+        // Annotation types and their fields:
+        //   hl / ul / st   highlight, underline, strike-through
+        //                  rects [[x, y, w, h], ...], text (the selected words),
+        //                  comment (optional, shown on hover)
+        //   text           text box: x, y, text, size, w (null means automatic width)
+        //   note           comment icon: x, y, text
+        //   ink            pen stroke: pts [[x, y], ...], w (line width)
+        //   rect / ellipse / arrow   x1, y1, x2, y2, w
+        //   img            signature image: x, y, w, h, asset (stored file id)
+        // Every annotation also has id, type, page and (except images) color.
+        //
+        // Small geometry helpers follow: percent positions, point-in-box,
+        // distance from a point to a line segment, box of a shape, arrow head.
+        const pct = (v, t) => (num(v) / t) * 100 + "%";
+        const isMark = (a) => a && ["hl", "ul", "st"].includes(a.type);
+        const inR = (p, b) =>
+          p.x >= b[0] && p.x <= b[0] + b[2] && p.y >= b[1] && p.y <= b[1] + b[3];
+        function dSeg(p, a, b) {
+          const dx = b[0] - a[0],
+            dy = b[1] - a[1],
+            L = dx * dx + dy * dy;
+          let t = L ? ((p.x - a[0]) * dx + (p.y - a[1]) * dy) / L : 0;
+          t = Math.max(0, Math.min(1, t));
+          return Math.hypot(p.x - a[0] - t * dx, p.y - a[1] - t * dy);
+        }
+        const rb = (a) => {
+          const x = Math.min(num(a.x1), num(a.x2)),
+            y = Math.min(num(a.y1), num(a.y2));
+          return [x, y, Math.abs(num(a.x2) - num(a.x1)), Math.abs(num(a.y2) - num(a.y1))];
+        };
+        function head(a) {
+          const x1 = num(a.x1),
+            y1 = num(a.y1),
+            x2 = num(a.x2),
+            y2 = num(a.y2),
+            ang = Math.atan2(y2 - y1, x2 - x1),
+            L = Math.max(9, num(a.w, 2) * 4);
+          return [
+            [x2 - L * Math.cos(ang - 0.45), y2 - L * Math.sin(ang - 0.45)],
+            [x2 - L * Math.cos(ang + 0.45), y2 - L * Math.sin(ang + 0.45)],
+          ];
+        }
+        const imgUrlA = (a) => assetUrl(a.url, a.asset);
+        // The bounding box [x, y, w, h] of any annotation.
+        function bbox(a) {
+          switch (a.type) {
+            case "hl":
+            case "ul":
+            case "st": {
+              let x0 = 1e9,
+                y0 = 1e9,
+                x1 = -1e9,
+                y1 = -1e9;
+              for (const r of a.rects || []) {
+                x0 = Math.min(x0, r[0]);
+                y0 = Math.min(y0, r[1]);
+                x1 = Math.max(x1, r[0] + r[2]);
+                y1 = Math.max(y1, r[1] + r[3]);
+              }
+              return x1 < x0 ? [0, 0, 0, 0] : [x0, y0, x1 - x0, y1 - y0];
+            }
+            case "ink": {
+              let x0 = 1e9,
+                y0 = 1e9,
+                x1 = -1e9,
+                y1 = -1e9;
+              for (const p of a.pts || []) {
+                x0 = Math.min(x0, p[0]);
+                y0 = Math.min(y0, p[1]);
+                x1 = Math.max(x1, p[0]);
+                y1 = Math.max(y1, p[1]);
+              }
+              const h = num(a.w, 2) / 2;
+              return [x0 - h, y0 - h, x1 - x0 + 2 * h, y1 - y0 + 2 * h];
+            }
+            case "rect":
+            case "ellipse":
+            case "arrow": {
+              const b = rb(a),
+                h = num(a.w, 2) / 2;
+              return [b[0] - h, b[1] - h, b[2] + 2 * h, b[3] + 2 * h];
+            }
+            case "text": {
+              const m = measure.get(a.id) || [num(a.w, 60), num(a.size, 12) * 1.5];
+              return [num(a.x), num(a.y), m[0], m[1]];
+            }
+            case "note":
+              return [num(a.x), num(a.y), 20, 20];
+            case "img":
+              return [num(a.x), num(a.y), num(a.w), num(a.h)];
+          }
+          return [0, 0, 0, 0];
+        }
+        // The SVG drawing of one annotation (highlights, ink, shapes, images).
+        function svgOf(a) {
+          const c = okCol(a.color, "#e6261f"),
+            w = num(a.w, 2);
+          switch (a.type) {
+            case "hl":
+              return (a.rects || [])
+                .map(
+                  (r) =>
+                    `<rect x="${num(r[0])}" y="${num(r[1])}" width="${num(r[2])}" height="${num(r[3])}" fill="${c}" fill-opacity=".42"/>`,
+                )
+                .join("");
+            case "ul":
+            case "st":
+              return (a.rects || [])
+                .map((r) => {
+                  const [x, y, ww, h] = r.map((v) => num(v)),
+                    t = Math.max(0.8, h * 0.075),
+                    yy = a.type === "ul" ? y + h - t : y + h * 0.55 - t / 2;
+                  return `<rect x="${x}" y="${yy}" width="${ww}" height="${t}" fill="${c}"/>`;
+                })
+                .join("");
+            case "ink": {
+              const p = a.pts || [];
+              if (!p.length) return "";
+              const d =
+                "M" +
+                p.map((q) => num(q[0]) + " " + num(q[1])).join("L") +
+                (p.length === 1 ? "l.01 0" : "");
+              return `<path d="${d}" fill="none" stroke="${c}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`;
+            }
+            case "rect": {
+              const [x, y, ww, h] = rb(a);
+              return `<rect x="${x}" y="${y}" width="${ww}" height="${h}" fill="none" stroke="${c}" stroke-width="${w}"/>`;
+            }
+            case "ellipse": {
+              const [x, y, ww, h] = rb(a);
+              return `<ellipse cx="${x + ww / 2}" cy="${y + h / 2}" rx="${ww / 2}" ry="${h / 2}" fill="none" stroke="${c}" stroke-width="${w}"/>`;
+            }
+            case "arrow": {
+              const [p, q] = head(a);
+              return `<path d="M${num(a.x1)} ${num(a.y1)}L${num(a.x2)} ${num(a.y2)}M${p[0]} ${p[1]}L${num(a.x2)} ${num(a.y2)}L${q[0]} ${q[1]}" fill="none" stroke="${c}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`;
+            }
+            case "img":
+              return `<image href="${esc(imgUrlA(a))}" x="${num(a.x)}" y="${num(a.y)}" width="${num(a.w)}" height="${num(a.h)}" preserveAspectRatio="none"/>`;
+          }
+          return "";
+        }
+        // Redraw only the SVG layer of a page (fast, used while drawing).
+        function drawSvg(n) {
+          const P = cur.pages[n - 1];
+          let s = "";
+          for (const a of cur.A) if (a.page === n) s += svgOf(a);
+          if (cur.tmp?.page === n) s += svgOf(cur.tmp);
+          P.svg.innerHTML = s;
+        }
+        // Position and style a text box. Sizes use --scale-factor so they follow the zoom.
+        function styleText(el, a) {
+          const P = cur.pages[a.page - 1];
+          el.style.left = pct(a.x, P.w);
+          el.style.top = pct(a.y, P.h);
+          el.style.color = okCol(a.color, "#e6261f");
+          el.style.fontSize = `calc(var(--scale-factor)*${num(a.size, 12)}px)`;
+          if (a.w) {
+            el.style.width = `calc(var(--scale-factor)*${num(a.w)}px)`;
+            el.style.maxWidth = "";
+          } else {
+            el.style.width = "";
+            el.style.maxWidth = `calc(var(--scale-factor)*${Math.max(24, P.w - num(a.x) - 2)}px)`;
+          }
+        }
+        // The speech-bubble icon used for comments.
+        const bubble = (c) =>
+          `<svg viewBox="0 0 20 20"><path d="M2 2.5h16v11H8.5L4 17.5v-4H2z" fill="${c}" stroke="#00000070" stroke-width="1"/><path d="M5.5 6.5h9M5.5 9.5h6" stroke="#00000085" stroke-width="1.3" stroke-linecap="round"/></svg>`;
+        // Does this highlight carry a comment? cmOf returns the comment text of anything.
+        const hasCm = (a) => isMark(a) && typeof a.comment === "string" && a.comment.trim() !== "";
+        const cmOf = (a) => (a.type === "note" ? a.text || "" : a.comment || "");
+        // Redraw everything on one page: the SVG layer, text boxes, comment icons and
+        // the selection box. A text box that is being typed in is kept as it is.
+        function drawPage(n) {
+          if (!cur) return;
+          const P = cur.pages[n - 1];
+          if (!P?.el) return;
+          drawSvg(n);
+          const keep = cur.edit?.page === n ? cur.edit.el : null;
+          P.ov.replaceChildren();
+          for (const a of cur.A) {
+            if (a.page !== n) continue;
+            if (a.type === "text") {
+              if (keep && cur.edit.id === a.id) {
+                P.ov.append(keep);
+                continue;
+              }
+              const el = document.createElement("div");
+              el.className = "tb";
+              el.dataset.id = a.id;
+              el.textContent = a.text || "";
+              styleText(el, a);
+              P.ov.append(el);
+            } else if (a.type === "note") {
+              const b = document.createElement("button");
+              b.className = "nt";
+              b.dataset.id = a.id;
+              b.setAttribute("aria-label", "Comment");
+              b.style.left = pct(a.x, P.w);
+              b.style.top = pct(a.y, P.h);
+              b.innerHTML = bubble(okCol(a.color, "#ffb400"));
+              P.ov.append(b);
+            } else if (hasCm(a) && a.rects?.length) {
+              const r = a.rects[0],
+                b = document.createElement("button");
+              b.className = "cm";
+              b.dataset.id = a.id;
+              b.setAttribute("aria-label", "Comment");
+              b.style.left = pct(r[0], P.w);
+              b.style.top = pct(r[1], P.h);
+              b.innerHTML = bubble(okCol(a.color));
+              P.ov.append(b);
+            }
+          }
+          for (const el of P.ov.querySelectorAll(".tb"))
+            measure.set(el.dataset.id, [el.offsetWidth / cur.scale, el.offsetHeight / cur.scale]);
+          drawSel(P);
+        }
+        // The dashed box around the selected annotation, plus a resize handle when it applies.
+        function drawSel(P) {
+          P.ov.querySelectorAll(".selbox,.hd").forEach((e) => e.remove());
+          const a = getSel();
+          if (!a || a.page !== P.n || cur.edit?.id === a.id) return;
+          const [x, y, w, h] = bbox(a),
+            b = document.createElement("div");
+          b.className = "selbox";
+          b.style.left = pct(x - 2, P.w);
+          b.style.top = pct(y - 2, P.h);
+          b.style.width = pct(w + 4, P.w);
+          b.style.height = pct(h + 4, P.h);
+          P.ov.append(b);
+          if (["img", "text", "rect", "ellipse"].includes(a.type)) {
+            const hd = document.createElement("div");
+            hd.className = "hd";
+            hd.style.left = pct(x + w, P.w);
+            hd.style.top = pct(y + h, P.h);
+            P.ov.append(hd);
+          }
+        }
+        const getSel = () => (cur?.sel ? cur.A.find((a) => a.id === cur.sel) || null : null);
+        function select(a) {
+          const prev = getSel();
+          cur.sel = a ? a.id : null;
+          if (prev) drawSel(cur.pages[prev.page - 1]);
+          if (a) drawSel(cur.pages[a.page - 1]);
+          updUI();
+        }
+        // Find the top-most annotation under a point. mode "obj" ignores text marks
+        // (so text can still be selected over a highlight), "all" includes them.
+        // Lines and outlines are hit near their stroke, not inside the shape.
+        function hitTest(n, pt, mode) {
+          const items = cur.A.filter((a) => a.page === n);
+          for (let i = items.length - 1; i >= 0; i--) {
+            const a = items[i],
+              tol = Math.max(5, num(a.w, 2));
+            if (isMark(a)) {
+              if (
+                mode === "all" &&
+                (a.rects || []).some((r) => inR(pt, [r[0] - 1, r[1] - 1, r[2] + 2, r[3] + 2]))
+              )
+                return a;
+              continue;
+            }
+            if (a.type === "ink") {
+              const p = a.pts || [];
+              for (let j = 1; j < p.length; j++) if (dSeg(pt, p[j - 1], p[j]) <= tol) return a;
+              if (p.length === 1 && Math.hypot(pt.x - p[0][0], pt.y - p[0][1]) <= tol) return a;
+              continue;
+            }
+            if (a.type === "rect") {
+              const [x, y, w, h] = rb(a);
+              if (
+                inR(pt, [x - tol, y - tol, w + 2 * tol, h + 2 * tol]) &&
+                !inR(pt, [x + tol, y + tol, w - 2 * tol, h - 2 * tol])
+              )
+                return a;
+              continue;
+            }
+            if (a.type === "ellipse") {
+              const [x, y, w, h] = rb(a),
+                rx = Math.max(w / 2, 1),
+                ry = Math.max(h / 2, 1),
+                d = Math.hypot((pt.x - x - rx) / rx, (pt.y - y - ry) / ry);
+              if (Math.abs(d - 1) <= tol / Math.min(rx, ry) + 0.06) return a;
+              continue;
+            }
+            if (a.type === "arrow") {
+              if (dSeg(pt, [num(a.x1), num(a.y1)], [num(a.x2), num(a.y2)]) <= tol) return a;
+              continue;
+            }
+            if (inR(pt, bbox(a))) return a;
+          }
+          return null;
+        }
+        // Move an annotation by dx, dy. resize() changes its size from the corner handle.
+        function translate(a, dx, dy) {
+          if (a.rects) a.rects = a.rects.map((r) => [r2(r[0] + dx), r2(r[1] + dy), r[2], r[3]]);
+          if (a.pts) a.pts = a.pts.map((p) => [r1(p[0] + dx), r1(p[1] + dy)]);
+          if ("x1" in a) {
+            a.x1 = r2(a.x1 + dx);
+            a.x2 = r2(a.x2 + dx);
+            a.y1 = r2(a.y1 + dy);
+            a.y2 = r2(a.y2 + dy);
+          }
+          if ("x" in a) {
+            a.x = r2(num(a.x) + dx);
+            a.y = r2(num(a.y) + dy);
+          }
+        }
+        function resize(a, o, pt) {
+          if (a.type === "img") {
+            const w = Math.max(16, pt.x - o.x);
+            a.w = r2(w);
+            a.h = r2((w * o.h) / Math.max(o.w, 1));
+          } else if (a.type === "text") {
+            a.w = r2(Math.max(20, pt.x - o.x));
+          } else {
+            a.x2 = r2(Math.max(o.x1 + 4, pt.x));
+            a.y2 = r2(Math.max(o.y1 + 4, pt.y));
+          }
+        }
+
+        // ========================================================================
+        // TOOLS, COLOUR AND SIZE
+        // ========================================================================
+        // Tools. Each tool remembers its own colour (highlights stay yellow while
+        // text and pen stay red unless you change them). PRE is the preset palette.
+        const DEF = {
+          hl: "#ffd400",
+          ul: "#e6261f",
+          st: "#e6261f",
+          text: "#e6261f",
+          note: "#ffb400",
+          pen: "#e6261f",
+          rect: "#e6261f",
+          ellipse: "#e6261f",
+          arrow: "#e6261f",
+        };
+        let cols = Object.assign({}, DEF, ls.get("cols", {}));
+        const toolOf = (a) => (a.type === "ink" ? "pen" : a.type);
+        const col = (t = cur.tool) => okCol(cols[t], DEF[t] || "#e6261f");
+        const PRE = [
+          "#ffd400",
+          "#7ee36b",
+          "#5ac8fa",
+          "#ff7eb6",
+          "#ff9f0a",
+          "#e6261f",
+          "#8e5cff",
+          "#1f6feb",
+          "#2e9e5b",
+          "#111111",
+        ];
+        // Switch tool and update the tool bar.
+        function setTool(t) {
+          if (!cur) return;
+          cur.tool = t;
+          $("#rd").dataset.tool = t;
+          if (t !== "sig") cur.pendingSig = null;
+          $$("#tools [data-t]").forEach((b) => b.classList.toggle("on", b.dataset.t === t));
+          updUI();
+        }
+        // Keep the tool bar in step with what is going on: undo/redo/delete states,
+        // which size menu to show, and the colour shown on the colour button.
+        function updUI() {
+          if (!cur) return;
+          const s = getSel(),
+            t = cur.tool;
+          $("#undo").disabled = !cur.hist.length;
+          $("#redo").disabled = !cur.redo.length;
+          $("#delB").disabled = !s;
+          const showW =
+            ["pen", "rect", "ellipse", "arrow"].includes(t) ||
+            (s && ["ink", "rect", "ellipse", "arrow"].includes(s.type));
+          const showF = t === "text" || !!cur.edit || (s && s.type === "text");
+          $("#wSel").classList.toggle("hide", !showW);
+          $("#fsSel").classList.toggle("hide", !showF || showW);
+          $("#wSel").value = String(
+            s && s.w && s.type !== "text" && s.type !== "img" ? s.w : ls.get("w", 2),
+          );
+          $("#fsSel").value = String(
+            cur.edit
+              ? num(cur.edit.a.size, 12)
+              : s && s.type === "text"
+                ? num(s.size, 12)
+                : ls.get("fs", 12),
+          );
+          const showC = !(s && s.type === "img") && !(t === "sig");
+          $("#colBtn").disabled = !showC && !s;
+          $("#colSw").style.background = cur.edit
+            ? okCol(cur.edit.a.color)
+            : s && s.type !== "img"
+              ? okCol(s.color)
+              : t === "select"
+                ? col("hl")
+                : col();
+        }
+        $("#tools").addEventListener("click", (e) => {
+          const b = e.target.closest("[data-t]");
+          if (!b) return;
+          if (b.dataset.t === "sig") openSig();
+          else setTool(b.dataset.t);
+        });
+        // Apply a colour: to the text box being typed in, else to the selected
+        // annotation, else to the current tool. Custom colours go into "Recent".
+        function setColor(c) {
+          c = okCol(c);
+          if (!cur) return;
+          const a = getSel();
+          if (cur.edit) {
+            cur.edit.a.color = c;
+            cur.edit.el.style.color = c;
+            cols.text = c;
+          } else if (a && a.type !== "img") {
+            if (a.color !== c) {
+              const before = snap();
+              a.color = c;
+              pushHist(before);
+              changed([a.page]);
+            }
+            cols[toolOf(a)] = c;
+          } else cols[cur.tool === "select" ? "hl" : cur.tool] = c;
+          ls.set("cols", cols);
+          const rec = [c, ...ls.get("recent", []).filter((x) => x !== c && !PRE.includes(x))].slice(
+            0,
+            5,
+          );
+          if (!PRE.includes(c)) ls.set("recent", rec);
+          updUI();
+        }
+        function openColPop() {
+          const p = $("#colPop"),
+            curC = $("#colSw").style.background;
+          const sw = (arr) =>
+            arr
+              .map((c) => `<button data-c="${c}" style="background:${c}" title="${c}"></button>`)
+              .join("");
+          $("#swatches").innerHTML = sw(PRE);
+          const rec = ls.get("recent", []).filter((c) => /^#[0-9a-f]{6}$/i.test(c));
+          $("#recent").innerHTML = sw(rec);
+          $("#recLab").classList.toggle("hide", !rec.length);
+          p.classList.remove("hide");
+          const r = $("#colBtn").getBoundingClientRect();
+          p.style.left =
+            Math.min(
+              innerWidth - p.offsetWidth - 8,
+              Math.max(8, r.left + r.width / 2 - p.offsetWidth / 2),
+            ) + "px";
+          p.style.top = r.bottom + 8 + "px";
+        }
+        $("#colBtn").onclick = () =>
+          $("#colPop").classList.contains("hide")
+            ? openColPop()
+            : $("#colPop").classList.add("hide");
+        $("#colPop").addEventListener("click", (e) => {
+          const b = e.target.closest("[data-c]");
+          if (b) {
+            setColor(b.dataset.c);
+            $("#colPop").classList.add("hide");
+          }
+        });
+        let colT;
+        $("#colIn").addEventListener("input", (e) => {
+          clearTimeout(colT);
+          colT = setTimeout(() => setColor(e.target.value), 250);
+        });
+        $("#wSel").onchange = (e) => {
+          const w = num(e.target.value, 2);
+          ls.set("w", w);
+          const a = getSel();
+          if (a && ["ink", "rect", "ellipse", "arrow"].includes(a.type) && a.w !== w) {
+            const b = snap();
+            a.w = w;
+            pushHist(b);
+            changed([a.page]);
+          }
+        };
+        $("#fsSel").onchange = (e) => {
+          const s = num(e.target.value, 12);
+          ls.set("fs", s);
+          if (cur.edit) {
+            cur.edit.a.size = s;
+            styleText(cur.edit.el, cur.edit.a);
+            cur.edit.el.focus();
+            return;
+          }
+          const a = getSel();
+          if (a && a.type === "text" && a.size !== s) {
+            const b = snap();
+            a.size = s;
+            pushHist(b);
+            changed([a.page]);
+          }
+        };
+        $("#undo").onclick = undo;
+        $("#redo").onclick = redo;
+        $("#delB").onclick = delSel;
+        // Delete the selected annotation.
+        function delSel() {
+          const a = getSel();
+          if (!a || !canEdit()) return;
+          const b = snap();
+          cur.A = cur.A.filter(
+            (x) => x !== a && !(isMark(a) && x.type === "note" && x.ref === a.id),
+          );
+          cur.sel = null;
+          pushHist(b);
+          changed([a.page]);
+          updUI();
+        }
+
+        // ========================================================================
+        // MOUSE AND PEN INPUT
+        // ========================================================================
+        // Convert a mouse position to page coordinates (PDF points at 100% zoom).
+        function toPt(e, P) {
+          const r = P.el.getBoundingClientRect();
+          return {
+            x: Math.max(0, Math.min(P.w, (e.clientX - r.left) / cur.scale)),
+            y: Math.max(0, Math.min(P.h, (e.clientY - r.top) / cur.scale)),
+          };
+        }
+        const pagesEl = $("#pages");
+        // Hover tooltip: when the mouse is over commented text (or a comment icon),
+        // show the comment next to the cursor, like Adobe Reader does.
+        let tipRaf = 0,
+          tipEv = null;
+        function hideTip() {
+          $("#tip").classList.add("hide");
+          if (cur) cur.tipId = null;
+        }
+        function cmAt(e) {
+          const m = e.target.closest?.(".nt,.cm");
+          if (m) return cur.A.find((a) => a.id === m.dataset.id) || null;
+          const pgEl = e.target.closest?.(".pg");
+          if (!pgEl) return null;
+          const P = cur.pages[+pgEl.dataset.n - 1],
+            pt = toPt(e, P);
+          const ms = cur.A.filter((a) => a.page === P.n && hasCm(a));
+          for (let i = ms.length - 1; i >= 0; i--)
+            if (ms[i].rects.some((r) => inR(pt, [r[0] - 1, r[1] - 1, r[2] + 2, r[3] + 2])))
+              return ms[i];
+          return null;
+        }
+        function updTip() {
+          tipRaf = 0;
+          const e = tipEv;
+          if (!cur || !e || drag || cur.note || cur.edit) {
+            hideTip();
+            return;
+          }
+          const a = cmAt(e);
+          if (!a || !cmOf(a).trim()) {
+            hideTip();
+            return;
+          }
+          const t = $("#tip");
+          if (cur.tipId !== a.id) {
+            cur.tipId = a.id;
+            t.textContent = cmOf(a);
+            const sm = document.createElement("small");
+            sm.textContent = a.type === "note" ? "Click to edit" : "Double-click to edit";
+            t.append(sm);
+            t.style.borderLeftColor = okCol(a.color, "#ffb400");
+          }
+          t.classList.remove("hide");
+          const w = t.offsetWidth,
+            h = t.offsetHeight;
+          let x = e.clientX + 14,
+            y = e.clientY + 18;
+          if (x + w > innerWidth - 8) x = e.clientX - w - 14;
+          if (y + h > innerHeight - 8) y = e.clientY - h - 14;
+          t.style.left = Math.max(8, x) + "px";
+          t.style.top = Math.max(8, y) + "px";
+        }
+        pagesEl.addEventListener("pointermove", (e) => {
+          if (e.pointerType === "touch") return;
+          tipEv = e;
+          if (!tipRaf) tipRaf = requestAnimationFrame(updTip);
+        });
+        pagesEl.addEventListener("pointerleave", () => {
+          tipEv = null;
+          hideTip();
+        });
+        // Pressing the mouse on a page. What happens depends on the tool:
+        //   select     grab an annotation to move it, or start selecting text
+        //   hl/ul/st   start selecting text (the mark is made when you let go)
+        //   pen        start a stroke;  rect/ellipse/arrow  start a shape
+        //   text       start typing a new text box (or edit the one clicked)
+        //   note       drop a comment icon and open its editor
+        //   sig        place the chosen signature
+        pagesEl.addEventListener("pointerdown", (e) => {
+          if (!cur || e.button > 0) return;
+          const pgEl = e.target.closest(".pg");
+          if (!pgEl) return;
+          if (e.target.closest(".tb[contenteditable]")) return;
+          if (cur.edit) {
+            e.preventDefault();
+            finishEdit();
+            return;
+          }
+          const P = cur.pages[+pgEl.dataset.n - 1],
+            pt = toPt(e, P),
+            t = cur.tool;
+          const tl = e.target.closest(".textLayer");
+          if (tl) tl.querySelector(".endOfContent")?.classList.add("active");
+          if (e.target.classList.contains("hd")) {
+            const a = getSel();
+            if (a && canEdit()) {
+              e.preventDefault();
+              drag = { kind: "resize", a, P, before: snap(), orig: clone(a) };
+            }
+            return;
+          }
+          hideTip();
+          const bd = e.target.closest(".cm");
+          if (bd) {
+            const a = cur.A.find((x) => x.id === bd.dataset.id);
+            if (a) {
+              e.preventDefault();
+              getSelection().removeAllRanges();
+              select(a);
+              openNote(a);
+            }
+            return;
+          }
+          const nb = e.target.closest(".nt");
+          if (nb) {
+            const a = cur.A.find((x) => x.id === nb.dataset.id);
+            if (!a) return;
+            e.preventDefault();
+            select(a);
+            drag = {
+              kind: "move",
+              a,
+              P,
+              before: snap(),
+              start: pt,
+              orig: clone(a),
+              moved: false,
+              note: true,
+            };
+            return;
+          }
+          if (!canEdit()) return;
+          if (t === "select" || isMark({ type: t })) {
+            const a = t === "select" ? hitTest(P.n, pt, "obj") : null,
+              s = getSel();
+            const tgt =
+              a ||
+              (t === "select" && s && s.page === P.n && !isMark(s) && inR(pt, bbox(s)) ? s : null);
+            if (tgt) {
+              e.preventDefault();
+              getSelection().removeAllRanges();
+              select(tgt);
+              drag = {
+                kind: "move",
+                a: tgt,
+                P,
+                before: snap(),
+                start: pt,
+                orig: clone(tgt),
+                moved: false,
+              };
+              return;
+            }
+            clickCand = { P, pt, x: e.clientX, y: e.clientY };
+            return;
+          }
+          e.preventDefault();
+          if (t === "pen") {
+            cur.tmp = {
+              id: uid(),
+              type: "ink",
+              page: P.n,
+              color: col(),
+              w: num(ls.get("w", 2), 2),
+              pts: [[r1(pt.x), r1(pt.y)]],
+            };
+            drag = { kind: "draw", P };
+            return;
+          }
+          if (["rect", "ellipse", "arrow"].includes(t)) {
+            cur.tmp = {
+              id: uid(),
+              type: t,
+              page: P.n,
+              color: col(),
+              w: num(ls.get("w", 2), 2),
+              x1: r2(pt.x),
+              y1: r2(pt.y),
+              x2: r2(pt.x),
+              y2: r2(pt.y),
+            };
+            drag = { kind: "draw", P };
+            return;
+          }
+          if (t === "text") {
+            const h = hitTest(P.n, pt, "obj");
+            if (h && h.type === "text") startEdit(h);
+            else startEdit(null, P, pt);
+            return;
+          }
+          if (t === "note") {
+            const before = snap(),
+              a = {
+                id: uid(),
+                type: "note",
+                page: P.n,
+                x: r2(Math.min(P.w - 20, pt.x - 10)),
+                y: r2(Math.max(0, pt.y - 10)),
+                color: col("note"),
+                text: "",
+              };
+            cur.A.push(a);
+            changed([P.n]);
+            setTool("select");
+            select(a);
+            openNote(a, { isNew: true, before });
+            return;
+          }
+          if (t === "sig" && cur.pendingSig) {
+            const s = cur.pendingSig,
+              w = Math.min(150, P.w * 0.35),
+              h = (w * num(s.h, 1)) / Math.max(num(s.w, 1), 1);
+            const before = snap(),
+              a = {
+                id: uid(),
+                type: "img",
+                page: P.n,
+                asset: s.id,
+                url: s.url && !String(s.url).startsWith("data:") ? s.url : "",
+                x: r2(pt.x - w / 2),
+                y: r2(pt.y - h / 2),
+                w: r2(w),
+                h: r2(h),
+              };
+            if (String(s.url).startsWith("data:")) a.url = s.url;
+            cur.A.push(a);
+            pushHist(before);
+            changed([P.n]);
+            setTool("select");
+            select(a);
+            return;
+          }
+        });
+        // Moving the mouse while drawing, moving or resizing.
+        addEventListener("pointermove", (e) => {
+          if (!drag || !cur) return;
+          const P = drag.P,
+            pt = toPt(e, P);
+          if (drag.kind === "draw") {
+            const a = cur.tmp;
+            if (a.type === "ink") {
+              const l = a.pts[a.pts.length - 1];
+              if (Math.hypot(pt.x - l[0], pt.y - l[1]) >= (1.2 / cur.scale) * 1.5)
+                a.pts.push([r1(pt.x), r1(pt.y)]);
+            } else {
+              a.x2 = r2(pt.x);
+              a.y2 = r2(pt.y);
+              if (e.shiftKey && a.type !== "arrow") {
+                const d = Math.max(Math.abs(a.x2 - a.x1), Math.abs(a.y2 - a.y1));
+                a.x2 = r2(a.x1 + Math.sign(a.x2 - a.x1 || 1) * d);
+                a.y2 = r2(a.y1 + Math.sign(a.y2 - a.y1 || 1) * d);
+              }
+            }
+            drawSvg(P.n);
+            return;
+          }
+          if (drag.kind === "move") {
+            const dx = pt.x - drag.start.x,
+              dy = pt.y - drag.start.y;
+            if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 2) return;
+            drag.moved = true;
+            Object.assign(drag.a, clone(drag.orig));
+            translate(drag.a, dx, dy);
+            drawPage(P.n);
+            return;
+          }
+          if (drag.kind === "resize") {
+            resize(drag.a, drag.orig, pt);
+            drawPage(P.n);
+          }
+        });
+        // Letting go: finish the drawing, move or resize and record it for undo.
+        // A quick second click on a text box opens it for editing.
+        addEventListener("pointerup", (e) => {
+          $$(".endOfContent.active").forEach((x) => x.classList.remove("active"));
+          if (!cur) return;
+          if (drag) {
+            const d = drag;
+            drag = null;
+            const P = d.P;
+            if (d.kind === "draw") {
+              const a = cur.tmp;
+              cur.tmp = null;
+              const ok =
+                a.type === "ink" ? a.pts.length > 0 : Math.hypot(a.x2 - a.x1, a.y2 - a.y1) > 3;
+              if (a.type === "rect" || a.type === "ellipse") {
+                const [x, y, w, h] = rb(a);
+                Object.assign(a, { x1: x, y1: y, x2: r2(x + w), y2: r2(y + h) });
+              }
+              if (ok) {
+                const b = snap();
+                cur.A.push(a);
+                pushHist(b);
+                changed([P.n]);
+              } else drawSvg(P.n);
+              return;
+            }
+            if (d.kind === "resize" || d.moved) {
+              pushHist(d.before);
+              changed([P.n]);
+              return;
+            }
+            if (d.note) {
+              openNote(d.a);
+              return;
+            }
+            if (d.a.type === "text") {
+              const now = Date.now();
+              if (lastTap && lastTap.id === d.a.id && now - lastTap.t < 450) {
+                lastTap = null;
+                startEdit(d.a);
+                return;
+              }
+              lastTap = { id: d.a.id, t: now };
+            }
+            return;
+          }
+          if (!e.target.closest || !e.target.closest("#scroller")) return;
+          const c = clickCand;
+          clickCand = null;
+          setTimeout(() => afterUp(c, e), 0);
+        });
+        let lastUp = null;
+        // After a plain click or a text selection:
+        //   double-click on a highlight  open its comment editor
+        //   text selected with a mark tool  turn it into a highlight/underline/strike
+        //   text selected with the arrow  show the small selection menu
+        //   single click  select whatever annotation is under the mouse
+        function afterUp(c, e) {
+          if (!cur) return;
+          const sel = getSelection();
+          const now = Date.now(),
+            dbl = !!(
+              c &&
+              lastUp &&
+              now - lastUp.t < 450 &&
+              Math.hypot(e.clientX - lastUp.x, e.clientY - lastUp.y) < 8
+            );
+          lastUp = { t: now, x: e.clientX, y: e.clientY };
+          if (dbl && canEdit()) {
+            const m = hitTest(c.P.n, c.pt, "all");
+            if (m && isMark(m)) {
+              sel.removeAllRanges();
+              lastUp = null;
+              select(m);
+              openNote(m);
+              return;
+            }
+          }
+          const inPages = sel.rangeCount && pagesEl.contains(sel.anchorNode);
+          if (inPages && !sel.isCollapsed && sel.toString().trim()) {
+            if (!canEdit()) return;
+            if (isMark({ type: cur.tool })) markSelection(cur.tool);
+            else if (cur.tool === "select") showSelPop();
+            return;
+          }
+          if (c && Math.hypot(e.clientX - c.x, e.clientY - c.y) < 5)
+            select(hitTest(c.P.n, c.pt, "all"));
+        }
+
+        /* text selection → marks */
+        // Turn the browser's text selection into rectangles on each page.
+        // mergeLines() joins the many small word boxes on one line into a single box.
+        function selRects() {
+          const sel = getSelection(),
+            out = {};
+          if (!sel.rangeCount) return out;
+          const boxes = cur.pages
+            .filter((P) => P.tlDone)
+            .map((P) => [P, P.el.getBoundingClientRect()]);
+          for (let i = 0; i < sel.rangeCount; i++)
+            for (const r of sel.getRangeAt(i).getClientRects()) {
+              if (r.width < 1 || r.height < 1) continue;
+              const cx = r.left + r.width / 2,
+                cy = r.top + r.height / 2;
+              for (const [P, b] of boxes)
+                if (cx >= b.left && cx <= b.right && cy >= b.top && cy <= b.bottom) {
+                  (out[P.n] ??= []).push([
+                    (r.left - b.left) / cur.scale,
+                    (r.top - b.top) / cur.scale,
+                    r.width / cur.scale,
+                    r.height / cur.scale,
+                  ]);
+                  break;
+                }
+            }
+          return out;
+        }
+        function mergeLines(rs) {
+          rs = rs.filter((r) => r[3] < 60 && r[2] > 0.5).sort((a, b) => a[1] - b[1] || a[0] - b[0]);
+          const out = [];
+          for (const r of rs) {
+            const cy = r[1] + r[3] / 2;
+            const L = out.find(
+              (o) =>
+                Math.abs(o[1] + o[3] / 2 - cy) < Math.min(o[3], r[3]) * 0.5 &&
+                r[0] <= o[0] + o[2] + r[3] * 1.5 &&
+                r[0] + r[2] >= o[0] - r[3] * 1.5,
+            );
+            if (L) {
+              const x0 = Math.min(L[0], r[0]),
+                y0 = Math.min(L[1], r[1]),
+                x1 = Math.max(L[0] + L[2], r[0] + r[2]),
+                y1 = Math.max(L[1] + L[3], r[1] + r[3]);
+              L[0] = x0;
+              L[1] = y0;
+              L[2] = x1 - x0;
+              L[3] = y1 - y0;
+            } else out.push([...r]);
+          }
+          return out.map((r) => r.map(r2));
+        }
+        // Create a highlight, underline or strike-through from the selected text.
+        // With comment = true the comment editor opens straight away.
+        function markSelection(type, comment) {
+          if (!canEdit()) return;
+          const by = selRects(),
+            txt = getSelection().toString().replace(/\s+/g, " ").trim().slice(0, 600),
+            before = snap(),
+            made = [];
+          for (const n in by) {
+            const rects = mergeLines(by[n]);
+            if (!rects.length) continue;
+            const a = { id: uid(), type, page: +n, rects, color: col(type), text: txt };
+            cur.A.push(a);
+            made.push(a);
+          }
+          getSelection().removeAllRanges();
+          $("#selPop").classList.add("hide");
+          if (!made.length) return;
+          if (comment) {
+            const L = made[made.length - 1];
+            changed(made.map((a) => a.page));
+            select(L);
+            openNote(L, { isNew: true, before, keep: true });
+          } else {
+            pushHist(before);
+            changed(made.map((a) => a.page));
+          }
+        }
+        // Find a free spot for an icon near (x, y). Not used at the moment.
+        function freeSpot(n, x, y) {
+          const P = cur.pages[n - 1],
+            ns = cur.A.filter((a) => a.page === n && a.type === "note");
+          let k = 0;
+          while (
+            k++ < 40 &&
+            ns.some((a) => Math.abs(num(a.x) - x) < 21 && Math.abs(num(a.y) - y) < 21)
+          ) {
+            x += 22;
+            if (x > P.w - 20) {
+              x = Math.max(0, P.w - 20);
+              y += 22;
+            }
+          }
+          return [r2(x), r2(Math.min(P.h - 20, y))];
+        }
+        // The small menu that appears under selected text.
+        function showSelPop() {
+          const sel = getSelection();
+          const rs = [...sel.getRangeAt(sel.rangeCount - 1).getClientRects()].filter(
+            (r) => r.width > 0,
+          );
+          const r = rs[rs.length - 1];
+          if (!r) return;
+          const p = $("#selPop");
+          p.classList.remove("hide");
+          const pw = p.offsetWidth,
+            ph = p.offsetHeight;
+          let x = Math.min(innerWidth - pw - 8, Math.max(8, r.right - pw / 2)),
+            y = r.bottom + 10;
+          if (y + ph > innerHeight - 8) y = r.top - ph - 10;
+          p.style.left = x + "px";
+          p.style.top = y + "px";
+        }
+        $("#selPop").addEventListener("pointerdown", (e) => e.preventDefault());
+        $("#selPop").addEventListener("click", (e) => {
+          const b = e.target.closest("[data-act]");
+          if (!b) return;
+          const act = b.dataset.act;
+          if (act === "cp") {
+            const t = getSelection().toString();
+            navigator.clipboard?.writeText(t).then(
+              () => toast("Copied"),
+              () => toast("Copy was blocked here. Use ⌘C instead."),
+            );
+            $("#selPop").classList.add("hide");
+            return;
+          }
+          if (act === "cm") markSelection("hl", true);
+          else markSelection(act);
+        });
+
+        // ========================================================================
+        // TEXT BOXES
+        // ========================================================================
+        // Text boxes. Click with the T tool and type. The box is plain editable text
+        // (no formatting). Clicking elsewhere or pressing Escape finishes it, and an
+        // empty box is removed.
+        function startEdit(a, P, pt) {
+          if (!canEdit()) return;
+          let isNew = false;
+          const before = snap();
+          if (!a) {
+            const s = num(ls.get("fs", 12), 12);
+            a = {
+              id: uid(),
+              type: "text",
+              page: P.n,
+              x: r2(pt.x),
+              y: r2(Math.max(0, pt.y - s * 0.75)),
+              text: "",
+              color: col("text"),
+              size: s,
+              w: null,
+            };
+            cur.A.push(a);
+            isNew = true;
+          }
+          P = cur.pages[a.page - 1];
+          cur.sel = null;
+          cur.edit = null;
+          drawPage(a.page);
+          const el = [...P.ov.querySelectorAll(".tb")].find((x) => x.dataset.id === a.id);
+          if (!el) return;
+          try {
+            el.contentEditable = "plaintext-only";
+          } catch {}
+          if (el.contentEditable !== "plaintext-only") el.contentEditable = "true";
+          cur.edit = { id: a.id, page: a.page, el, a, isNew, before, orig: a.text || "" };
+          el.addEventListener("blur", finishEdit, { once: true });
+          el.addEventListener("keydown", (e) => {
+            e.stopPropagation();
+            if (e.key === "Escape") {
+              e.preventDefault();
+              el.blur();
+            }
+          });
+          el.addEventListener("paste", (e) => {
+            e.preventDefault();
+            const t = e.clipboardData?.getData("text/plain") || "";
+            document.execCommand("insertText", false, t);
+          });
+          el.focus();
+          const r = document.createRange();
+          r.selectNodeContents(el);
+          r.collapse(false);
+          const s = getSelection();
+          s.removeAllRanges();
+          s.addRange(r);
+          updUI();
+        }
+        function finishEdit() {
+          const ed = cur?.edit;
+          if (!ed) return;
+          cur.edit = null;
+          const a = ed.a,
+            t = (ed.el.innerText || "").replace(/\n$/, "");
+          if (!t.trim()) {
+            cur.A = cur.A.filter((x) => x !== a);
+            if (!ed.isNew) pushHist(ed.before);
+            changed([a.page]);
+            setTool("select");
+            return;
+          }
+          a.text = t;
+          if (snap() !== ed.before) pushHist(ed.before);
+          changed([a.page]);
+          setTool("select");
+          select(a);
+        }
+
+        // ========================================================================
+        // COMMENTS
+        // ========================================================================
+        // Comment editor. Works for two kinds of comment:
+        //   a comment icon (type "note"), stored in its "text" field
+        //   a comment on a highlight, stored in the highlight's "comment" field
+        // For highlights the selected words are shown above the comment as a quote.
+        function openNote(a, o = {}) {
+          if (cur.note && cur.note.a !== a) closeNote(true);
+          hideTip();
+          const f = a.type === "note" ? "text" : "comment";
+          cur.note = { a, f, isNew: !!o.isNew, before: o.before || snap(), keep: !!o.keep };
+          $("#noteTa").value = a[f] || "";
+          const q = $("#noteQ");
+          q.textContent = f === "comment" && a.text ? "“" + String(a.text).slice(0, 240) + "”" : "";
+          q.classList.toggle("hide", !q.textContent);
+          q.style.borderColor = f === "comment" ? okCol(a.color) : "";
+          $("#noteDel").classList.toggle("hide", f === "comment" && !a.comment);
+          $("#notePop").classList.remove("hide");
+          placeNote();
+          const ta = $("#noteTa");
+          ta.focus();
+          ta.setSelectionRange(ta.value.length, ta.value.length);
+        }
+        // Position the comment editor next to its icon or highlight, inside the window.
+        function placeNote() {
+          const n = cur?.note;
+          if (!n) return;
+          const P = cur.pages[n.a.page - 1];
+          let r;
+          if (n.a.type === "note") {
+            const el = [...P.ov.querySelectorAll(".nt")].find((x) => x.dataset.id === n.a.id);
+            if (!el) return;
+            r = el.getBoundingClientRect();
+          } else {
+            const q = n.a.rects?.[n.a.rects.length - 1];
+            if (!q) return;
+            const b = P.el.getBoundingClientRect(),
+              s = cur.scale;
+            r = {
+              left: b.left + q[0] * s,
+              right: b.left + (q[0] + q[2]) * s,
+              top: b.top + q[1] * s,
+              bottom: b.top + (q[1] + q[3]) * s,
+            };
+          }
+          const p = $("#notePop"),
+            pw = p.offsetWidth,
+            ph = p.offsetHeight;
+          let x = r.right + 10,
+            y = r.top - 8;
+          if (x + pw > innerWidth - 8) x = r.left - pw - 10;
+          if (x < 8) x = Math.max(8, Math.min(innerWidth - pw - 8, r.left));
+          if (y + ph > innerHeight - 8) y = innerHeight - ph - 8;
+          p.style.left = x + "px";
+          p.style.top = Math.max(8, y) + "px";
+        }
+        // Close the editor and save the comment if it changed. "now" skips the short delay.
+        function closeNote(now) {
+          const n = cur?.note;
+          if (!n) return;
+          cur.note = null;
+          $("#notePop").classList.add("hide");
+          const t = $("#noteTa").value.replace(/\s+$/, ""),
+            a = n.a;
+          if (!cur.A.includes(a)) return;
+          const go = (fn) => (now ? fn() : setTimeout(fn, 0));
+          if (n.f === "comment") {
+            if (t !== (a.comment || "")) {
+              if (t) a.comment = t;
+              else delete a.comment;
+              pushHist(n.before);
+              go(() => cur && changed([a.page]));
+            } else if (n.isNew) {
+              pushHist(n.before);
+              go(() => cur && changed([a.page]));
+            }
+            return;
+          }
+          if (n.isNew && !t) {
+            cur.A = cur.A.filter((x) => x !== a);
+            if (n.keep) pushHist(n.before);
+            cur.sel = null;
+            go(() => {
+              if (cur) {
+                changed([a.page]);
+                updUI();
+              }
+            });
+            return;
+          }
+          if (t !== (a.text || "") || n.isNew) {
+            a.text = t;
+            pushHist(n.before);
+            go(() => cur && changed([a.page]));
+          }
+        }
+        $("#noteX").onclick = () => closeNote();
+        $("#noteDel").onclick = () => {
+          const n = cur?.note;
+          if (!n) return;
+          cur.note = null;
+          $("#notePop").classList.add("hide");
+          const a = n.a;
+          if (n.f === "comment") {
+            delete a.comment;
+            pushHist(n.before);
+            changed([a.page]);
+            updUI();
+            return;
+          }
+          if (!n.isNew || n.keep) {
+            cur.A = cur.A.filter((x) => x !== a);
+            pushHist(n.before);
+          } else cur.A = cur.A.filter((x) => x !== a);
+          cur.sel = null;
+          changed([a.page]);
+          updUI();
+        };
+        $("#noteTa").addEventListener("keydown", (e) => {
+          e.stopPropagation();
+          if (e.key === "Escape" || (e.key === "Enter" && (e.metaKey || e.ctrlKey))) {
+            e.preventDefault();
+            closeNote();
+          }
+        });
+
+        // ========================================================================
+        // SIGNATURES
+        // ========================================================================
+        // Signatures are stored as transparent PNG images. makeSig() takes an image
+        // or the drawing pad, optionally removes a white background, trims the empty
+        // border and returns the PNG.
+        const sigList = () => (S.mode === "cloud" ? S.settings.sigs : cur?.localSigs || []);
+        async function makeSig(src, removeBg) {
+          const w0 = src.naturalWidth || src.width,
+            h0 = src.naturalHeight || src.height,
+            k = Math.min(1, 1400 / w0),
+            w = Math.max(1, Math.round(w0 * k)),
+            h = Math.max(1, Math.round(h0 * k));
+          const c = document.createElement("canvas");
+          c.width = w;
+          c.height = h;
+          const x = c.getContext("2d");
+          x.drawImage(src, 0, 0, w, h);
+          const d = x.getImageData(0, 0, w, h),
+            p = d.data;
+          let x0 = w,
+            y0 = h,
+            x1 = -1,
+            y1 = -1;
+          for (let i = 0; i < w * h; i++) {
+            const o = i * 4;
+            if (removeBg) {
+              const l = (p[o] + p[o + 1] + p[o + 2]) / 3;
+              if (l > 232) p[o + 3] = 0;
+              else if (l > 185) p[o + 3] = Math.min(p[o + 3], Math.round(((232 - l) / 47) * 255));
+            }
+            if (p[o + 3] > 20) {
+              const xx = i % w,
+                yy = (i - xx) / w;
+              if (xx < x0) x0 = xx;
+              if (xx > x1) x1 = xx;
+              if (yy < y0) y0 = yy;
+              if (yy > y1) y1 = yy;
+            }
+          }
+          if (x1 < 0) throw new Error("That image looks empty");
+          x.putImageData(d, 0, 0);
+          x0 = Math.max(0, x0 - 4);
+          y0 = Math.max(0, y0 - 4);
+          x1 = Math.min(w - 1, x1 + 4);
+          y1 = Math.min(h - 1, y1 + 4);
+          const o = document.createElement("canvas");
+          o.width = x1 - x0 + 1;
+          o.height = y1 - y0 + 1;
+          o.getContext("2d").drawImage(c, x0, y0, o.width, o.height, 0, 0, o.width, o.height);
+          return {
+            blob: await new Promise((r) => o.toBlob(r, "image/png")),
+            w: o.width,
+            h: o.height,
+          };
+        }
+        const blobToData = (b) =>
+          new Promise((r) => {
+            const f = new FileReader();
+            f.onload = () => r(f.result);
+            f.readAsDataURL(b);
+          });
+        // Save a new signature (in your library, or in memory in local mode).
+        async function addSig(sg) {
+          if (S.mode === "cloud") {
+            if (!S.setReady) throw new Error("Still loading your library, try again in a moment");
+            const r = await assets.upload(
+              new File([sg.blob], "signature.png", { type: "image/png" }),
+            );
+            const s = { id: r.id, url: r.url || "", w: sg.w, h: sg.h };
+            S.settings.sigs = [...S.settings.sigs, s];
+            saveSettings();
+            return s;
+          }
+          const s = { id: "l" + uid(), url: await blobToData(sg.blob), w: sg.w, h: sg.h };
+          cur.localSigs.push(s);
+          return s;
+        }
+        // Pick a signature: the next click on a page places it.
+        function useSig(s) {
+          cur.pendingSig = s;
+          dlgClose?.(null);
+          setTool("sig");
+          cur.pendingSig = s;
+          toast("Click on the page where the signature should go");
+        }
+        // The Signature dialog: saved signatures, upload an image, or draw one.
+        function openSig() {
+          if (!canEdit()) return;
+          const w = document.createElement("div"),
+            grid = document.createElement("div");
+          grid.className = "sgrid";
+          const sigs = sigList();
+          if (!sigs.length) {
+            const p = document.createElement("p");
+            p.textContent =
+              "No saved signatures yet. Upload a picture of yours or draw one below. It is saved for next time.";
+            grid.append(p);
+            grid.style.display = "block";
+          }
+          for (const s of sigs) {
+            const b = document.createElement("div");
+            b.className = "sg";
+            const pk = document.createElement("button");
+            pk.className = "sgp";
+            pk.title = "Use this signature";
+            const im = document.createElement("img");
+            im.src = assetUrl(s.url, s.id);
+            im.alt = "Saved signature";
+            pk.append(im);
+            pk.onclick = () => useSig(s);
+            const del = document.createElement("button");
+            del.className = "ib";
+            del.title = "Remove from saved signatures";
+            del.innerHTML = '<svg class="ic"><use href="#i-x"/></svg>';
+            del.onclick = () => {
+              if (S.mode === "cloud") {
+                S.settings.sigs = S.settings.sigs.filter((x) => x.id !== s.id);
+                saveSettings();
+              } else cur.localSigs = cur.localSigs.filter((x) => x !== s);
+              b.remove();
+            };
+            b.append(pk, del);
+            grid.append(b);
+          }
+          const add = document.createElement("div");
+          add.className = "sgadd";
+          add.innerHTML = `<label class="btn"><svg class="ic"><use href="#i-up"/></svg>Upload image<input type="file" accept="image/png,image/jpeg,image/webp" hidden></label><label class="chk"><input type="checkbox" checked> Remove white background</label>`;
+          const fileIn = add.querySelector("input[type=file]"),
+            bg = add.querySelector("input[type=checkbox]");
+          fileIn.onchange = async () => {
+            const f = fileIn.files[0];
+            if (!f) return;
+            toast("Saving signature…", 0);
+            try {
+              const url = URL.createObjectURL(f);
+              const im = new Image();
+              await new Promise((ok, no) => {
+                im.onload = ok;
+                im.onerror = () => no(new Error("That image could not be read"));
+                im.src = url;
+              });
+              const s = await addSig(await makeSig(im, bg.checked));
+              URL.revokeObjectURL(url);
+              useSig(s);
+            } catch (e) {
+              toast(errMsg(e));
+            }
+          };
+          const lab = document.createElement("p");
+          lab.textContent = "Or draw it here";
+          lab.style.margin = "4px 0 8px";
+          const pad = document.createElement("canvas");
+          pad.className = "pad";
+          pad.width = 900;
+          pad.height = 260;
+          const px = pad.getContext("2d");
+          px.lineWidth = 5;
+          px.lineCap = "round";
+          px.lineJoin = "round";
+          px.strokeStyle = "#14213d";
+          let drawn = false,
+            down = false;
+          const pp = (e) => {
+            const r = pad.getBoundingClientRect();
+            return [((e.clientX - r.left) * 900) / r.width, ((e.clientY - r.top) * 260) / r.height];
+          };
+          pad.onpointerdown = (e) => {
+            down = true;
+            pad.setPointerCapture(e.pointerId);
+            const [x, y] = pp(e);
+            px.beginPath();
+            px.moveTo(x, y);
+            px.lineTo(x + 0.1, y);
+            px.stroke();
+          };
+          pad.onpointermove = (e) => {
+            if (!down) return;
+            const [x, y] = pp(e);
+            px.lineTo(x, y);
+            px.stroke();
+            drawn = true;
+          };
+          pad.onpointerup = () => {
+            down = false;
+          };
+          const row = document.createElement("div");
+          row.className = "row";
+          row.style.marginTop = "10px";
+          const clr = document.createElement("button");
+          clr.className = "btn";
+          clr.textContent = "Clear";
+          clr.onclick = () => {
+            px.clearRect(0, 0, 900, 260);
+            drawn = false;
+          };
+          const sv = document.createElement("button");
+          sv.className = "btn pri";
+          sv.textContent = "Save and place";
+          sv.onclick = async () => {
+            if (!drawn) {
+              toast("Draw your signature first");
+              return;
+            }
+            try {
+              const s = await addSig(await makeSig(pad, false));
+              useSig(s);
+            } catch (e) {
+              toast(errMsg(e));
+            }
+          };
+          row.append(clr, sv);
+          w.append(grid, add, lab, pad, row);
+          dialog({
+            title: "Signature",
+            body: w,
+            wide: true,
+            buttons: [{ label: "Close", value: null }],
+          });
+        }
+
+        // ========================================================================
+        // SEARCH INSIDE THE PDF
+        // ========================================================================
+        // Search reads the text of every page, finds each match, and highlights the
+        // matching pieces of the text layer. Enter and Shift+Enter step through them.
+        function openSearch() {
+          $("#sbar").classList.remove("hide");
+          $("#sIn").focus();
+          $("#sIn").select();
+        }
+        function closeSearch() {
+          $("#sbar").classList.add("hide");
+          $("#sIn").value = "";
+          if (cur) {
+            cur.hits = [];
+            cur.hi = -1;
+            markHits();
+          }
+          $("#sCnt").textContent = "";
+        }
+        $("#srchBtn").onclick = () =>
+          $("#sbar").classList.contains("hide") ? openSearch() : closeSearch();
+        $("#sX").onclick = closeSearch;
+        let sT;
+        $("#sIn").addEventListener("input", () => {
+          clearTimeout(sT);
+          sT = setTimeout(runSearch, 250);
+        });
+        $("#sIn").addEventListener("keydown", (e) => {
+          e.stopPropagation();
+          if (e.key === "Enter") {
+            e.preventDefault();
+            gotoHit(cur.hi + (e.shiftKey ? -1 : 1));
+          } else if (e.key === "Escape") closeSearch();
+        });
+        $("#sNext").onclick = () => gotoHit(cur.hi + 1);
+        $("#sPrev").onclick = () => gotoHit(cur.hi - 1);
+        async function runSearch() {
+          const c = cur,
+            q = $("#sIn").value.trim().toLowerCase();
+          c.hits = [];
+          c.hi = -1;
+          markHits();
+          if (q.length < 2) {
+            $("#sCnt").textContent = "";
+            return;
+          }
+          for (const P of c.pages) {
+            const tc = await getTC(P.n);
+            if (cur !== c || $("#sIn").value.trim().toLowerCase() !== q) return;
+            let full = "";
+            const st = [];
+            for (const it of tc.items) {
+              st.push(full.length);
+              full += (it.str || "").toLowerCase() + (it.hasEOL ? " " : "");
+            }
+            full = full.replace(/\s+/g, " ");
+            let i = full.indexOf(q);
+            while (i > -1 && c.hits.length < 2000) {
+              let i0 = 0;
+              while (i0 + 1 < st.length && st[i0 + 1] <= i) i0++;
+              let i1 = i0;
+              while (i1 + 1 < st.length && st[i1 + 1] < i + q.length) i1++;
+              c.hits.push({ n: P.n, i0, i1 });
+              i = full.indexOf(q, i + q.length);
+            }
+            $("#sCnt").textContent = c.hits.length
+              ? `${c.hits.length} found…`
+              : `searching… ${P.n}/${c.pages.length}`;
+          }
+          $("#sCnt").textContent = c.hits.length ? `${c.hits.length} matches` : "No matches";
+          if (c.hits.length) gotoHit(0);
+        }
+        // Paint the search matches on pages whose text layer exists.
+        function markHits() {
+          if (!cur) return;
+          for (const P of cur.pages) {
+            if (!P.divs) continue;
+            for (const d of P.marked || []) d.classList.remove("hit", "cur");
+            P.marked = [];
+          }
+          cur.hits.forEach((h, k) => {
+            const P = cur.pages[h.n - 1];
+            if (!P.divs) return;
+            for (let i = h.i0; i <= h.i1; i++) {
+              const d = P.divs[i];
+              if (!d) continue;
+              d.classList.add("hit");
+              if (k === cur.hi) d.classList.add("cur");
+              P.marked.push(d);
+            }
+          });
+        }
+        // Jump to match number i (wrapping around at either end).
+        async function gotoHit(i) {
+          const c = cur;
+          if (!c?.hits.length) return;
+          c.hi = (i + c.hits.length) % c.hits.length;
+          const h = c.hits[c.hi];
+          $("#sCnt").textContent = `${c.hi + 1} of ${c.hits.length}`;
+          const P = c.pages[h.n - 1];
+          if (!P.divs) {
+            scrollToPage(h.n);
+            for (let k = 0; k < 50 && !P.divs && cur === c; k++) await sleep(60);
+          }
+          markHits();
+          P.divs?.[h.i0]?.scrollIntoView({ block: "center", inline: "nearest" });
+        }
+
+        // ========================================================================
+        // EXPORT TO AN ANNOTATED PDF
+        // ========================================================================
+        // Annotations are drawn permanently onto a copy of the original PDF with
+        // pdf-lib. Comments are also added as real PDF comments, so other readers
+        // (Preview, Adobe) can show them.
+        function hexRgb(c) {
+          c = okCol(c, "#e6261f");
+          return PDFLib.rgb(
+            parseInt(c.slice(1, 3), 16) / 255,
+            parseInt(c.slice(3, 5), 16) / 255,
+            parseInt(c.slice(5, 7), 16) / 255,
+          );
+        }
+        async function bytesOf(url) {
+          if (url.startsWith("data:")) {
+            const b = atob(url.split(",")[1]);
+            const u = new Uint8Array(b.length);
+            for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
+            return u;
+          }
+          const r = await fetch(url);
+          if (!r.ok) throw new Error("A signature image could not be loaded");
+          return new Uint8Array(await r.arrayBuffer());
+        }
+        // Break text into lines that fit a width (measured by the function wf).
+        function wrap(text, maxW, wf) {
+          const out = [];
+          for (const para of String(text).split("\n")) {
+            let line = "";
+            for (const word of para.split(/(\s+)/)) {
+              if (!word) continue;
+              const t = line + word;
+              if (wf(t) <= maxW || !line.trim()) {
+                if (wf(t) > maxW && !line) {
+                  let s = "";
+                  for (const ch of word) {
+                    if (wf(s + ch) > maxW && s) {
+                      out.push(s);
+                      s = "";
+                    }
+                    s += ch;
+                  }
+                  line = s;
+                } else line = t;
+              } else {
+                out.push(line.trimEnd());
+                line = word.trimStart();
+              }
+            }
+            out.push(line.trimEnd());
+          }
+          return out;
+        }
+        // Draw one annotation onto a PDF page. C converts our page coordinates to PDF
+        // coordinates (PDF measures from the bottom-left corner). Text that the
+        // built-in Helvetica font cannot show (Greek letters, for example) is drawn
+        // as a picture instead, so it still looks right.
+        async function drawA(doc, pg, a, C, font, P, cache) {
+          const L = PDFLib,
+            colr = hexRgb(a.color),
+            w = num(a.w, 2);
+          const R = (x, y, ww, h) => {
+            const p = C(x, y),
+              q = C(x + ww, y + h);
+            return {
+              x: Math.min(p.x, q.x),
+              y: Math.min(p.y, q.y),
+              width: Math.abs(q.x - p.x),
+              height: Math.abs(q.y - p.y),
+            };
+          };
+          const line = (p, q, t) =>
+            pg.drawLine({
+              start: C(p[0], p[1]),
+              end: C(q[0], q[1]),
+              thickness: t,
+              color: colr,
+              lineCap: L.LineCapStyle?.Round,
+            });
+          switch (a.type) {
+            case "hl":
+              for (const r of a.rects || [])
+                pg.drawRectangle({
+                  ...R(...r.map(Number)),
+                  color: colr,
+                  opacity: 0.42,
+                  blendMode: L.BlendMode?.Multiply,
+                });
+              markup(doc, pg, a, C, colr);
+              break;
+            case "ul":
+            case "st":
+              for (const r of a.rects || []) {
+                const [x, y, ww, h] = r.map(Number),
+                  t = Math.max(0.8, h * 0.075),
+                  yy = a.type === "ul" ? y + h - t / 2 : y + h * 0.55;
+                line([x, yy], [x + ww, yy], t);
+              }
+              markup(doc, pg, a, C, colr);
+              break;
+            case "ink": {
+              const p = a.pts || [];
+              if (p.length === 1) {
+                const c = C(p[0][0], p[0][1]);
+                pg.drawCircle({ x: c.x, y: c.y, size: w / 2, color: colr });
+              }
+              for (let i = 1; i < p.length; i++) line(p[i - 1], p[i], w);
+              break;
+            }
+            case "rect":
+              pg.drawRectangle({ ...R(...rb(a)), borderColor: colr, borderWidth: w });
+              break;
+            case "ellipse": {
+              const b = R(...rb(a));
+              pg.drawEllipse({
+                x: b.x + b.width / 2,
+                y: b.y + b.height / 2,
+                xScale: b.width / 2,
+                yScale: b.height / 2,
+                borderColor: colr,
+                borderWidth: w,
+              });
+              break;
+            }
+            case "arrow": {
+              const [p, q] = head(a),
+                e = [num(a.x2), num(a.y2)];
+              line([num(a.x1), num(a.y1)], e, w);
+              line(p, e, w);
+              line(q, e, w);
+              break;
+            }
+            case "text": {
+              const s = num(a.size, 12),
+                pad = 2,
+                m = measure.get(a.id),
+                maxW = (a.w ? num(a.w) : m ? m[0] : P.w - num(a.x)) - 2 * pad + 1,
+                text = String(a.text || "");
+              let enc = true;
+              try {
+                font.encodeText(text.replace(/\n/g, ""));
+              } catch {
+                enc = false;
+              }
+              if (enc) {
+                wrap(text, maxW, (t) => font.widthOfTextAtSize(t, s)).forEach((ln, i) => {
+                  if (ln)
+                    pg.drawText(ln, {
+                      ...C(num(a.x) + pad, num(a.y) + pad + s * (0.93 + 1.25 * i)),
+                      size: s,
+                      font,
+                      color: colr,
+                    });
+                });
+              } else {
+                const k = 4,
+                  cv = document.createElement("canvas"),
+                  x = cv.getContext("2d");
+                x.font = `${s * k}px Helvetica, Arial, sans-serif`;
+                const lines = wrap(text, maxW * k, (t) => x.measureText(t).width),
+                  bw = Math.max(...lines.map((l) => x.measureText(l).width), 1);
+                cv.width = Math.ceil(bw + 4 * k);
+                cv.height = Math.ceil((lines.length * 1.25 * s + 2 * pad) * k);
+                x.font = `${s * k}px Helvetica, Arial, sans-serif`;
+                x.fillStyle = okCol(a.color, "#e6261f");
+                x.textBaseline = "alphabetic";
+                lines.forEach((l, i) => x.fillText(l, pad * k, (pad + s * (0.93 + 1.25 * i)) * k));
+                const img = await doc.embedPng(
+                  await new Promise((r) => cv.toBlob((b) => b.arrayBuffer().then(r), "image/png")),
+                );
+                pg.drawImage(img, R(num(a.x), num(a.y), cv.width / k, cv.height / k));
+              }
+              break;
+            }
+            case "note": {
+              const b = R(num(a.x), num(a.y), 20, 20),
+                c = colr;
+              try {
+                const d = doc.context.obj({
+                  Type: "Annot",
+                  Subtype: "Text",
+                  Rect: [b.x, b.y, b.x + b.width, b.y + b.height],
+                  Contents: L.PDFHexString.fromText(a.text || ""),
+                  Name: "Comment",
+                  C: [c.red, c.green, c.blue],
+                  F: 4,
+                  T: L.PDFHexString.fromText("Annotome"),
+                });
+                pg.node.addAnnot(doc.context.register(d));
+              } catch (e) {
+                console.warn(e);
+              }
+              break;
+            }
+            case "img": {
+              const u = imgUrlA(a);
+              try {
+                const img = (cache[u] ??= await doc.embedPng(await bytesOf(u)));
+                pg.drawImage(img, R(num(a.x), num(a.y), num(a.w), num(a.h)));
+              } catch (e) {
+                console.warn(e);
+                toast("A signature could not be added to the file");
+              }
+              break;
+            }
+          }
+        }
+        // For a highlight with a comment, add a real PDF Highlight (or Underline or
+        // StrikeOut) annotation carrying the comment. It gets an empty appearance
+        // because the mark itself is already drawn on the page.
+        function markup(doc, pg, a, C, colr) {
+          if (!hasCm(a)) return;
+          const L = PDFLib;
+          try {
+            const qp = [],
+              xs = [],
+              ys = [];
+            for (const r of a.rects) {
+              const [x, y, w, h] = r.map(Number),
+                tl = C(x, y),
+                tr = C(x + w, y),
+                bl = C(x, y + h),
+                br = C(x + w, y + h);
+              qp.push(tl.x, tl.y, tr.x, tr.y, bl.x, bl.y, br.x, br.y);
+              xs.push(tl.x, tr.x, bl.x, br.x);
+              ys.push(tl.y, tr.y, bl.y, br.y);
+            }
+            const rect = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+            let ap = null;
+            try {
+              const f = doc.context.formXObject([], {
+                BBox: [0, 0, Math.max(1, rect[2] - rect[0]), Math.max(1, rect[3] - rect[1])],
+              });
+              ap = doc.context.register(f);
+            } catch {}
+            const d = {
+              Type: "Annot",
+              Subtype: a.type === "hl" ? "Highlight" : a.type === "ul" ? "Underline" : "StrikeOut",
+              Rect: rect,
+              QuadPoints: qp,
+              Contents: L.PDFHexString.fromText(a.comment),
+              C: [colr.red, colr.green, colr.blue],
+              F: 4,
+              T: L.PDFHexString.fromText("Annotome"),
+            };
+            const dict = doc.context.obj(d);
+            if (ap) dict.set(L.PDFName.of("AP"), doc.context.obj({ N: ap }));
+            pg.node.addAnnot(doc.context.register(dict));
+          } catch (e) {
+            console.warn(e);
+          }
+        }
+        // Some journal PDFs are locked by the publisher and pdf-lib cannot add to them.
+        // Then each page is copied as a picture into a new PDF and the annotations
+        // are drawn on top. Text in that copy cannot be selected.
+        async function rasterDoc() {
+          const doc = await PDFLib.PDFDocument.create();
+          for (const P of cur.pages) {
+            setBanner(
+              `This PDF is locked by its publisher, so pages are copied as images… ${P.n} of ${cur.pages.length}`,
+            );
+            const vp = P.pg.getViewport({ scale: 2 }),
+              c = document.createElement("canvas");
+            c.width = vp.width;
+            c.height = vp.height;
+            const x = c.getContext("2d");
+            x.fillStyle = "#fff";
+            x.fillRect(0, 0, c.width, c.height);
+            await P.pg.render({ canvasContext: x, viewport: vp }).promise;
+            const img = await doc.embedJpg(
+              await new Promise((r) => c.toBlob((b) => b.arrayBuffer().then(r), "image/jpeg", 0.9)),
+            );
+            doc.addPage([P.w, P.h]).drawImage(img, { x: 0, y: 0, width: P.w, height: P.h });
+          }
+          return doc;
+        }
+        // Build the annotated PDF and return its bytes.
+        async function buildPdf() {
+          if (!window.PDFLib) await loadScript(PDFLIB);
+          let doc,
+            flat = false;
+          try {
+            doc = await PDFLib.PDFDocument.load(cur.bytes.slice(), { ignoreEncryption: true });
+            if (doc.isEncrypted) throw 0;
+          } catch {
+            doc = await rasterDoc();
+            flat = true;
+          }
+          const font = await doc.embedFont(PDFLib.StandardFonts.Helvetica),
+            pages = doc.getPages(),
+            cache = {};
+          for (const a of cur.A) {
+            const P = cur.pages[a.page - 1],
+              pg = pages[a.page - 1];
+            if (!P || !pg) continue;
+            const C = flat
+              ? (x, y) => ({ x, y: P.h - y })
+              : (x, y) => {
+                  const [u, v] = P.vp.convertToPdfPoint(x, y);
+                  return { x: u, y: v };
+                };
+            try {
+              await drawA(doc, pg, a, C, font, P, cache);
+            } catch (e) {
+              console.warn(e);
+            }
+          }
+          return doc.save();
+        }
+        const safeName = (n) =>
+          String(n || "paper")
+            .replace(/[^\p{L}\p{N} ._-]/gu, "")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 120) || "paper";
+        // Download button: build the PDF and hand it to the browser to save.
+        async function download() {
+          if (!dls) {
+            toast("Downloads aren't available in this view");
+            return false;
+          }
+          if (cur.edit) finishEdit();
+          closeNote(true);
+          setBanner("Preparing your annotated PDF…");
+          try {
+            const out = await buildPdf();
+            setBanner("");
+            await dls.save({ filename: safeName(cur.p.name) + " annotated.pdf", data: out });
+            toast("Downloaded");
+            return true;
+          } catch (e) {
+            setBanner("");
+            if (e?.code === "declined") return false;
+            toast(errMsg(e));
+            return false;
+          }
+        }
+        $("#dl").onclick = download;
+        // Finish: download (optional) and move the paper to the Archive folder.
+        $("#fin").onclick = async () => {
+          const v = await dialog({
+            title: "Finish this paper",
+            text: "Download the annotated PDF and move the paper to your Archive folder. Your notes stay in the archived copy too.",
+            buttons: [
+              { label: "Cancel", value: null },
+              { label: "Archive only", value: "a" },
+              ...(dls ? [{ label: "Download and archive", value: "da", cls: "pri" }] : []),
+            ],
+          });
+          if (!v) return;
+          if (v === "da" && !(await download())) return;
+          const id = cur.p.id;
+          closePaper();
+          paperUpdate(id, { folder: ARCH });
+          toast("Moved to Archive");
+        };
+
+        // ========================================================================
+        // KEYBOARD AND CLICK-AWAY
+        // ========================================================================
+        // Clicking anywhere outside a popup closes it.
+        document.addEventListener(
+          "pointerdown",
+          (e) => {
+            if (cur?.note && !e.target.closest("#notePop")) closeNote();
+            if (!e.target.closest("#selPop")) $("#selPop").classList.add("hide");
+            if (!e.target.closest("#colPop,#colBtn")) $("#colPop").classList.add("hide");
+          },
+          true,
+        );
+        function hidePops() {
+          ["#selPop", "#colPop", "#notePop"].forEach((s) => $(s).classList.add("hide"));
+        }
+        // Keyboard shortcuts in the reader:
+        //   Cmd/Ctrl+F  search      Cmd/Ctrl+Z  undo      Shift+Cmd/Ctrl+Z or Ctrl+Y  redo
+        //   Delete      remove the selected annotation      Escape  back to the arrow tool
+        document.addEventListener("keydown", (e) => {
+          if (!cur || $("#rd").classList.contains("hide") || !$("#dlg").classList.contains("hide"))
+            return;
+          const typing = e.target.closest?.("input,textarea,select,[contenteditable]"),
+            mod = e.metaKey || e.ctrlKey,
+            k = e.key.toLowerCase();
+          if (mod && k === "f") {
+            e.preventDefault();
+            openSearch();
+            return;
+          }
+          if (typing) return;
+          if (mod && k === "z") {
+            e.preventDefault();
+            e.shiftKey ? redo() : undo();
+            return;
+          }
+          if (mod && k === "y") {
+            e.preventDefault();
+            redo();
+            return;
+          }
+          if ((e.key === "Delete" || e.key === "Backspace") && getSel()) {
+            e.preventDefault();
+            delSel();
+            return;
+          }
+          if (e.key === "Escape") {
+            select(null);
+            setTool("select");
+            hidePops();
+          }
+        });
+
+        // ========================================================================
+        // START-UP
+        // ========================================================================
+        // Local mode: no library, PDFs can only be opened from the computer.
+        function localMode(msg) {
+          S.mode = "local";
+          S.papersReady = true;
+          setLibNote(msg);
+          renderLib();
+        }
+        // init() asks Claude for the database, file storage, user id and downloads.
+        // If any of the essentials is missing (for example the page is opened outside
+        // Claude, or the viewer is signed out) the app runs in local mode.
+        // Otherwise it starts listening to the settings and the list of papers, which
+        // keeps the library up to date live, including changes made on other devices.
+        (async function init() {
+          renderLib();
+          const C = window.claude;
+          if (!C || typeof C.use !== "function") {
+            localMode(
+              "Open Annotome from your Claude account to keep a synced library. For now you can open a PDF from your computer, annotate it and download it.",
+            );
+            return;
+          }
+          const tm = setTimeout(() => {
+            if (!S.papersReady)
+              setLibNote(
+                "Your library can't be reached yet. It will appear on its own once the connection is back.",
+              );
+          }, 10000);
+          const [d, u, a, dl] = await Promise.all(
+            ["db", "user", "assets", "downloads"].map((n) => C.use(n).catch(() => null)),
+          );
+          db = d;
+          assets = a;
+          dls = dl;
+          me = u ? await u.id().catch(() => null) : null;
+          if (!db || !me || !assets) {
+            clearTimeout(tm);
+            localMode(
+              "Sign in to Claude to keep a synced library. You can still open a PDF from your computer, annotate it and download it.",
+            );
+            return;
+          }
+          S.mode = "cloud";
+          const base = "data/users/" + me;
+          setRef = db.doc(base + "/settings");
+          papCol = db.collection(base + "/lists/papers");
+          annCol = db.collection(base + "/lists/annots");
+          setRef.onSnapshot(
+            (s) => {
+              if (s.exists) {
+                const v = s.data() || {};
+                S.settings = {
+                  folders: (Array.isArray(v.folders) ? v.folders : [])
+                    .filter((f) => typeof f === "string" && f && f !== ARCH)
+                    .slice(0, 200),
+                  sigs: (Array.isArray(v.sigs) ? v.sigs : []).filter(
+                    (x) => x && typeof x.id === "string",
+                  ),
+                };
+              }
+              if (!s.metadata.fromCache) S.setReady = true;
+              renderLib();
+            },
+            (e) => console.warn(e),
+          );
+          papCol.onSnapshot(
+            (s) => {
+              S.papers = s.docs.map((d) => ({ ...d.data(), id: d.id }));
+              if (!s.metadata.fromCache) {
+                S.papersReady = true;
+                clearTimeout(tm);
+                setLibNote("");
+              }
+              renderLib();
+              if (cur && !cur.local) {
+                const p = S.papers.find((x) => x.id === cur.p.id);
+                if (p) {
+                  cur.p = p;
+                  $("#ttl").textContent = p.name || "";
+                }
+              }
+            },
+            (e) => {
+              clearTimeout(tm);
+              S.papersReady = true;
+              setLibNote("Your library could not be loaded: " + errMsg(e));
+              renderLib();
+            },
+          );
+        })();
+      }
+    </script>
+  </body>
+</html>
